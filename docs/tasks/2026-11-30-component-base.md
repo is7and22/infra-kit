@@ -22,6 +22,7 @@
 實際路徑：項目 `project.yaml` components → `ansible_facts.py` → 部署事實.json → acceptance-docs `facts_tables.py`
 寫入端：`base` 只由項目 `project.yaml` 寫；部署事實的 `base` 只由 `ansible_facts.py` 寫
 驗收分派：執行者全做並自驗；打 tag 由協調
+資源：手機 無；頻道 無；併主幹 做完即併；閘門 無；等 無
 手冊：不適用（共用工具，沒有使用者手冊）
 
 authorized: 「照這個範圍開三張單」（2026-11-30，使用者對協調 session，回答「Docker Engine 移出軟體表要動 infra-kit、acceptance-docs、tp1999 三張單，要照這個範圍開嗎？」）
