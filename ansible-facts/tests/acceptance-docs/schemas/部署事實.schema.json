@@ -46,6 +46,7 @@
           "plan_name": {"$ref": "#/$defs/text"},
           "type": {"enum": ["application", "container", "library", "operating-system", "platform", "framework"]},
           "in_table": {"type": "boolean"},
+          "base": {"type": "boolean"},
           "versions": {"$ref": "#/$defs/versions"},
           "instances": {
             "type": "array",

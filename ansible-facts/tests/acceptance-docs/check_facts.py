@@ -1,4 +1,4 @@
-"""檢查 部署事實.json：照 schemas/部署事實.schema.json 驗，再驗 schema 表達不了的規則（docs/部署事實格式.md F1–F13）。
+"""檢查 部署事實.json：照 schemas/部署事實.schema.json 驗，再驗 schema 表達不了的規則（docs/部署事實格式.md F1–F14）。
 
 用法：python check_facts.py <部署事實.json>
 全符合時結束碼 0；不符合時每項一行「<欄位路徑>：<代號> <哪裡不對>；<怎麼改>」，結束碼 1。
@@ -140,6 +140,9 @@ def rule_problems(doc) -> list[Problem]:
                 out.append(Problem(path + ".instances", "F6", "in_table 是 false 的元件不寫 instances"))
             if not c.get("versions"):
                 out.append(Problem(path + ".versions", "F6", "in_table 是 false 的元件要有 versions（給版本清單比對）"))
+        # F14：基礎環境元件要有 instances（表前的句子從它組），所以 in_table 要是 true
+        if c.get("base") and not c["in_table"]:
+            out.append(Problem(path + ".base", "F14", "base 是 true 的元件 in_table 要是 true（它不進軟體表，但主機與驗證結果照寫）；in_table 改 true，或拿掉 base"))
         # F12：同一元件主機不重複
         for j, v in _dups(insts, lambda x: x["host"]):
             out.append(Problem("%s.instances[%d].host" % (path, j), "F12", "主機 %s 列了兩次；同一台只列一筆" % v))

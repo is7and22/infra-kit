@@ -412,8 +412,10 @@ class AdapterBaseTest(unittest.TestCase):
         self.assertNotIn('"base":', self.plain_out.read_text(encoding='utf-8'))
 
     def test_base_true_keeps_instances_and_only_adds_base(self):
-        rc, err, doc, _ = run(replace(P, BASE_HOSTS, BASE_HOSTS + '    base: true\n'))
+        rc, err, doc, out = run(replace(P, BASE_HOSTS, BASE_HOSTS + '    base: true\n'))
         self.assertEqual(rc, 0, err)
+        proc = subprocess.run([sys.executable, str(CHECK_FACTS), str(out)], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         comp = next(c for c in doc['components'] if c['id'] == 'base')
         self.assertIs(comp['base'], True)
         self.assertIs(comp['in_table'], True)
