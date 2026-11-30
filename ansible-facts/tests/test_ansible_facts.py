@@ -73,6 +73,8 @@ DUP_VERIFY = '''        step: 驗證：從庫在複寫
         playbook: install-store.yml
         step: 驗證：從庫在複寫'''
 
+BASE_HOSTS = '    name: 基礎套件\n    type: application\n    hosts: group:web,app\n'
+
 # (規則代號, 說明, mutate, stderr 要出現的字)
 CASES = [
     ('L2', '沒有 project.yaml', delete(P), 'project.yaml 不存在'),
@@ -131,6 +133,9 @@ CASES = [
     ('E7', '元件 evidence 的 line 不是正規式', replace(P, "line: 'example/app:{version}", "line: 'example/app:({version}"), '不是正規式'),
     ('E7', '{version} 而元件有兩個鎖定處', replace(P, "    verify: {playbook: install-store.yml, step: 驗證：版本與清單一致}\n",
                                          "    verify: {playbook: install-store.yml, step: 驗證：版本與清單一致}\n    evidence: {id: uname, line: '{version}'}\n"), '2 個鎖定處'),
+    ('C15', 'base 不是布林', replace(P, BASE_HOSTS, BASE_HOSTS + '    base: "yes"\n'), 'base 只能寫 true 或 false'),
+    ('C15', 'base 寫數字', replace(P, BASE_HOSTS, BASE_HOSTS + '    base: 1\n'), 'base 只能寫 true 或 false'),
+    ('C15', 'base: true 加 table: false', replace(P, '    table: false\n', '    table: false\n    base: true\n'), 'base: true 不和 table: false 同時寫'),
     ('C3', 'table: false 寫了 evidence', replace(P, '    table: false\n', "    table: false\n    evidence: {id: uname, line: x}\n"), '不寫 evidence'),
 ]
 
@@ -394,6 +399,39 @@ class AdapterEvidenceTest(unittest.TestCase):
         self.assertNotIn('evidence', doc)
         self.assertEqual(list(doc)[-1], 'problems')
         self.assertEqual(len(doc['problems']), 1)
+
+
+class AdapterBaseTest(unittest.TestCase):
+    """C15：base: true 只讓那個元件多帶 base，其餘輸出不變"""
+
+    @classmethod
+    def setUpClass(cls):
+        _, _, cls.plain, cls.plain_out = run()
+
+    def test_not_written_has_no_base_key(self):
+        self.assertNotIn('"base":', self.plain_out.read_text(encoding='utf-8'))
+
+    def test_base_true_keeps_instances_and_only_adds_base(self):
+        rc, err, doc, _ = run(replace(P, BASE_HOSTS, BASE_HOSTS + '    base: true\n'))
+        self.assertEqual(rc, 0, err)
+        comp = next(c for c in doc['components'] if c['id'] == 'base')
+        self.assertIs(comp['base'], True)
+        self.assertIs(comp['in_table'], True)
+        self.assertEqual([i['host'] for i in comp['instances']], ['web-1', 'app-1', 'app-2'])
+        self.assertEqual([i['check'] and i['check']['result'] for i in comp['instances']], ['pass', 'pass', None])
+        self.assertEqual([c['id'] for c in doc['components'] if 'base' in c], ['base'])
+        del comp['base']
+        self.assertEqual(self.strip_run(doc), self.strip_run(self.plain))
+
+    def test_base_false_same_as_not_written(self):
+        rc, err, doc, _ = run(replace(P, BASE_HOSTS, BASE_HOSTS + '    base: false\n'))
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.strip_run(doc), self.strip_run(self.plain))
+
+    @staticmethod
+    def strip_run(doc):
+        """拿掉每次執行都不同的 generated_at 後轉成文字，連鍵的順序一起比"""
+        return json.dumps({k: v for k, v in doc.items() if k != 'generated_at'}, ensure_ascii=False, indent=2)
 
 
 class AdapterOtherRulesTest(unittest.TestCase):

@@ -124,7 +124,7 @@ filter_plugins = ./vendor/infra-kit/ansible-facts/filter_plugins
 
 | 代號 | 規定 | 填哪個欄位 | 違反時 |
 |---|---|---|---|
-| C1 | 欄位只有 `id`、`name`、`plan_name`、`type`、`hosts`、`version_from`、`verify`、`table`、`evidence`（E7）。`id`、`name`、`type`、`version_from` 必填，`id` 不重複 | `components[]` 的 `id`、`name`、`plan_name`、`type` | 有錯誤訊息 |
+| C1 | 欄位只有 `id`、`name`、`plan_name`、`type`、`hosts`、`version_from`、`verify`、`table`、`evidence`（E7）、`base`（C15）。`id`、`name`、`type`、`version_from` 必填，`id` 不重複 | `components[]` 的 `id`、`name`、`plan_name`、`type` | 有錯誤訊息 |
 | C2 | `type` 是 `application`、`container`、`library`、`operating-system`、`platform`、`framework` 之一 | `components[].type` | 有錯誤訊息 |
 | C3 | `table: false` 的元件不寫 `hosts`、`verify`、`plan_name`、`evidence`，`version_from` 要是鎖定處。其他元件 `hosts`、`verify` 必填 | `components[].in_table`、`versions` | 有錯誤訊息 |
 | C4 | `hosts` 寫成 `group:<群組>`（多組用逗號接）或 `play:<playbook>`。`play:` 取那支 playbook 的 play 的 `hosts:` | `components[].instances[].host` | 寫法不認得、群組不在 inventory 或沒有主機：有錯誤訊息 |
@@ -138,6 +138,7 @@ filter_plugins = ./vendor/infra-kit/ansible-facts/filter_plugins
 | C12 | `verify` 寫 `{playbook, step}`。`step` 是紀錄上的名稱，要在那支 playbook 或它 include、import 的檔（含 role 的 tasks）找得到。步驟名含 `{{ 變數 }}` 時，`step` 寫代入後的名稱；這種步驟名在 `{{ }}` 前後都要有固定文字 | `instances[].check` | 找不到：有錯誤訊息。`{{ }}` 在名稱開頭或結尾的步驟不放寬，要寫原文（含 `{{ }}` 的名稱紀錄上對不到，等於找不到） |
 | C13 | 沒有兩筆元件的 `hosts` 與 `verify` 都一樣 | 同上 | 有錯誤訊息（通常是角色寫重了） |
 | C14 | `components` 的順序就是輸出的順序 | `components` 的順序 | 不是違反，是規則 |
+| C15 | `base` 選填，只能寫 `true` 或 `false`。`base: true` 標示基礎環境（例：容器引擎）：其他規則照舊，`hosts`、`verify`、`version_from` 照寫，部署事實照樣有 `instances` 與驗證紀錄，只在這個元件多帶 `base: true`，由產文件的一方決定怎麼呈現（例：移出軟體表，改寫成表前的說明）。沒寫或寫 `false` 時部署事實不帶 `base`。`base: true` 不和 `table: false` 同時寫：`table: false`（C3）沒有主機與驗證紀錄，`base: true` 要有 | `components[].base`（只在 `true` 時） | 有錯誤訊息 |
 
 ## 五、project.yaml：links
 

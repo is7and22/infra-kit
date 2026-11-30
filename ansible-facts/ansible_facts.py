@@ -384,7 +384,7 @@ RESULT = {'ok': 'pass', 'failed': 'fail'}
 
 # ── 轉接器本體 ──
 
-COMPONENT_KEYS = {'id', 'name', 'plan_name', 'type', 'hosts', 'version_from', 'verify', 'table', 'evidence'}
+COMPONENT_KEYS = {'id', 'name', 'plan_name', 'type', 'hosts', 'version_from', 'verify', 'table', 'evidence', 'base'}
 EVIDENCE_KEYS = ('id', 'title', 'hosts', 'playbook', 'step')
 COMPONENT_EVIDENCE_KEYS = {'id', 'line'}
 VERSION_FIELD = '{version}'
@@ -596,6 +596,10 @@ class Facts:
                 v = c.get('verify')
                 if v and (not isinstance(v, dict) or set(v) != {'playbook', 'step'} or not all(v.values())):
                     self.err('C12', '%s：verify 要寫 {playbook, step}' % where)
+            if 'base' in c and not isinstance(c['base'], bool):
+                self.err('C15', '%s：base 只能寫 true 或 false' % where)
+            elif c.get('base') is True and table is False:
+                self.err('C15', '%s：base: true 不和 table: false 同時寫（基礎環境要有 hosts 與 verify；不進軟體表由產文件的一方處理）' % where)
             vf = c.get('version_from')
             if vf in (None, '', [], RECORD):
                 continue
@@ -634,6 +638,8 @@ class Facts:
                 item['plan_name'] = c['plan_name']
             item['type'] = c['type']
             item['in_table'] = c.get('table', True) is not False
+            if c.get('base') is True:
+                item['base'] = True
             vf = c['version_from']
             if vf != RECORD:
                 versions = []
