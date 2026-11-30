@@ -44,3 +44,7 @@ authorized: 「照這個範圍開三張單」（2026-11-30，使用者對協調 
 - 不改 acceptance-docs、tp1999_docs
 
 ## 進度
+
+- 10:11 infra-kit-44：步 1–3 做完（commit 461bb31）。部署事實多的鍵：`components[].base`，只在 `project.yaml` 那個元件寫 `base: true` 時出現，值恆為 `true`，位置在 `in_table` 之後、`versions` 之前；沒寫或寫 `base: false` 時不帶這個鍵（README C15）。`base: true` 的元件 `in_table` 仍是 `true`，`instances` 與驗證紀錄照舊。檢查歸 C15：`base` 非布林（`"yes"`、`1`、空值）報錯；`base: true` 加 `table: false` 報錯。驗收 2 四項都有測試；另用 origin/main 的轉接器與新轉接器跑同一份假項目，除 `generated_at` 外逐字相同。測試 46 條綠、pre-commit 綠
+- 10:11 infra-kit-44：給 acceptance-docs 那張單：`tests/acceptance-docs/` 的 schema 複本（來源 `8185ba2`）components 是 `additionalProperties: false`，`base: true` 的輸出過不了 `check_facts.py`（`$.components[0]：schema Additional properties are not allowed ('base' was unexpected)`）。那邊 schema 認得 `base` 之前，項目寫 `base: true` 會在產文件那端被擋。這邊的 `base: true` 測試因此沒有送 `check_facts.py`；那邊改完後，這裡要重新複製複本，並在 `test_base_true_keeps_instances_and_only_adds_base` 補送 `check_facts.py`（另開單，這張不動複本）
+- 10:11 infra-kit-44：diff 審查：唯讀子代理，這台沒有 `python-expert`（載不到），Python 照一般標準審，沒有載其他 skill。已修：無（沒有要改程式的發現）。不修：`base: true` 加非法的 `table` 值只報 C3 不報 C15（照樣擋下、不寫 json）；沒加引號的 `base: yes` 被 YAML 解析成布林而接受（與既有 `table` 欄一致）；`table: 0` 過得了 C3 的型別檢查是改動前就有的行為，不在範圍。審查另實測 `base: null`、`0`、`"true"`、`base: false` 加 `table: false`，結果都符合 C15。併 main 並 push；tag 由協調打
