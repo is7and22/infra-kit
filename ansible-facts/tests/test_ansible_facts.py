@@ -277,6 +277,18 @@ class AdapterRecordProblemsTest(unittest.TestCase):
         self.assertIsNone(rep['check'])
         self.assertIn('沒有 report_method', rep['problem'])
 
+    def test_skipped_extra_host_not_in_problems(self):
+        # V8：那步在沒展開到的主機是 skipped（when 只在部分主機執行），不算裝過
+        tmp = Path(tempfile.mkdtemp(dir=_TMP.name))
+        shutil.copytree(RESULTS, tmp, dirs_exist_ok=True)
+        f = tmp / 'install-base-20261120-100000.jsonl'
+        lines = [json.loads(x) for x in f.read_text(encoding='utf-8').splitlines()]
+        next(x for x in lines if x.get('host') == 'store-2')['result'] = 'skipped'
+        f.write_text(''.join(json.dumps(x, ensure_ascii=False) + '\n' for x in lines), encoding='utf-8')
+        rc, err, doc, _ = run(results=tmp)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([p for p in doc['problems'] if '沒展開到這台' in p['message']], [])
+
 
 def edit_results(edit, extra=None):
     """複製假紀錄，edit(check-hosts 那次的紀錄清單) 原地改；extra 是 {檔名: 紀錄清單} 另加的執行"""

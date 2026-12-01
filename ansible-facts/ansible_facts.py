@@ -871,10 +871,12 @@ class Facts:
             out_links.append(o)
 
         problems = []
-        # V8：正式裝過而 components 沒展開到的主機（例：用 -e 多裝了一台），不靜默漏列
+        # V8：正式裝過而 components 沒展開到的主機（例：用 -e 多裝了一台），不靜默漏列。
+        # skipped 不算裝過：同一支 playbook 跑多台、那步用 when 只在部分主機執行時，其餘主機的紀錄是 skipped
         for (pb, host), run in sorted(rec.latest_run.items()):
             for (vpb, step), hosts in listed.items():
-                if vpb == pb and host not in hosts and any(r['host'] == host and r['step'] == step for r in run['steps']):
+                if vpb == pb and host not in hosts and any(r['host'] == host and r['step'] == step and r.get('result') != 'skipped'
+                                                           for r in run['steps']):
                     problems.append({'message': '%s 在 %s 有「%s」的正式紀錄，project.yaml 的 components 卻沒展開到這台' % (host, pb, step)})
 
         out_evidence = None

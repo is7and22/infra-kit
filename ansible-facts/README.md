@@ -166,7 +166,7 @@ filter_plugins = ./vendor/infra-kit/ansible-facts/filter_plugins
 | V5 | `ansible.cfg` 啟用本目錄的 callback（見「項目怎麼引用」）。紀錄寫在 `ansible/logs/results/<playbook>-<時間>.jsonl`，不進版控 | `check` | 沒啟用：沒有紀錄，同 V1 |
 | V6 | 紀錄格式由 callback 定，項目不改：每個驗證步驟一行 `{"type": "step", time, playbook, play, host, step, result, check, service?, method?, version?, command?, output?, report_hosts?, report_error?}`，執行結束一行 `{"type": "summary", time, playbook, check, hosts: {主機: {ok, failed, skipped, unreachable}}}` | — | jsonl 有一行不是 JSON：有錯誤訊息（結束碼 1）。其他不認得的行跳過 |
 | V7 | 轉接器只採正式執行：不是 `--check`、有總結行、總結沒有 unreachable。每個（playbook、主機）取最近一次正式執行；那次沒有這一步、主機在這步之前就失敗、只出現在更晚的預演、結果是 skipped，都寫 `null` 與 `problem`，不沿用更早的結果。`report_hosts` 不含這台時同樣（元件與連線都是） | `check.result`（ok → `pass`、failed → `fail`）、`check.time` | 不是違反，是規則 |
-| V8 | 有正式紀錄而 `components` 沒展開到的主機（例：用 `-e` 多裝了一台） | `problems[]` | 轉接器寫進 `problems` |
+| V8 | 有正式紀錄而 `components` 沒展開到的主機（例：用 `-e` 多裝了一台）；那步是 skipped 的紀錄不算 | `problems[]` | 轉接器寫進 `problems` |
 
 ## 七、project.yaml：evidence
 
