@@ -89,3 +89,66 @@ authorized: 「派工先寫 agentgetway 的 picker」（2026-12-02，使用者�
 - 步 0 任一題做不到就停下回報，不換做法
 
 ## 進度
+
+17:15 backend-endpoint-picker：步 0 做完，停下等協調 [決定]。
+
+實測環境是本機 Docker 的一個 bridge 網段，起了三種容器：
+
+- `ghcr.io/agentgateway/agentgateway:v1.7.0`（沒有 `1.7.0` 這個 tag，要帶 `v`）
+- 假 picker：Python grpcio，目的地從檔案讀，每個 ext_proc 訊息記一行
+- 三個假 vLLM：`/metrics` 與 SSE 串流，每 0.5 秒一塊、共 6 塊
+
+原始碼對照 agentgateway tag `v1.7.0`（commit `26f5aeb`）。實驗腳本留在 session 暫存區，沒進 repo。
+
+### 1. 擴充點：有，可以指向自己寫的 gRPC 服務，閘道照回的位址轉發
+- 設定位置是 route 的 `service` backend 底下 `policies.inferenceRouting.endpointPicker.host`（`host: 127.0.0.1:9002` 這種寫法）。只能掛在 `service` backend，掛在 `host`、named backend、AI provider 上設定載入就報錯。route 要搭配頂層 `services` 宣告一個邏輯服務
+- 協定是 Envoy `envoy.service.ext_proc.v3.ExternalProcessor/Process` 雙向串流。picker 在 `request_headers` 的回覆用 `header_mutation` 設 `x-gateway-destination-endpoint: <ip>:<port>`，閘道就轉到那裡。實測連送三筆、picker 中途改目的地，三個上游的紀錄與閘道的 `inferencepool.selected_endpoint` 欄位都對得上
+- 用戶端自己帶 `x-gateway-destination-endpoint` 會被閘道先刪掉，不會被採用（實測：用戶端指 A、picker 指 C，請求到 C，A 沒收到）
+- 與單子前提不同：**picker 在資料路徑上**。standalone 版把請求與回應的 body 都用 `FULL_DUPLEX_STREAMED` 送給 picker，寫死在程式裡，不能設定（`crates/agentgateway/src/http/ext_proc.rs` 的 `InferenceRouting::build`）。picker 要把每一塊 body 原樣回送（`streamed_response`），閘道才往下送。實測 SSE 的 6 塊每塊都經過 picker。picker 慢，每個 token 塊都跟著慢
+
+### 2. picker 掛掉：standalone 版做不到 failOpen，一律失敗
+- 設定 `inferenceRouting` 加 `failureMode` 會在載入時被擋：`unknown field 'failureMode', expected 'endpointPicker' or 'destinationMode'`。原始碼反序列化時把 failure mode 寫死成 `FailClosed`，旁邊的 TODO 寫「等 fallback 行為支援並寫好文件再開放」。官方範例 `examples/llm-standalone-epp/README.md` 也寫 standalone 是 fail-closed
+- 實測 picker 停掉後請求回 `500 external processing failed`，不退回內建負載平衡。等多久看連線怎麼失敗：容器剛停、位址還在時 10 秒；位址不通（no route to host）時 3 秒。picker 跟閘道同機走 127.0.0.1 時，程序死掉是 connection refused，預期立即失敗，這個情況沒有實測
+- picker 活著但不回目的地：`503 no backends available`，立即回。所以「全部實例都摘除」時，picker 不回目的地就能讓閘道立即回 503
+
+### 3. 回應結束會通知 picker；用戶端中途斷線不另外通知，上游也不會被取消
+- 正常結束：picker 依序收到 `response_headers`、每一塊 `response_body`、最後一塊 `end_of_stream=true`，接著閘道正常關掉 gRPC 串流。依原始碼，`response_headers` 帶 `metadata_context` 的 `envoy.lb.x-gateway-destination-endpoint-served`，是實際送達的位址（`ext_proc.rs` 的 `mutate_response_inner`，這一點只看了原始碼，沒實測）
+- 用戶端中途斷線（容器內直接開 socket，1.2 秒後關閉）：閘道紀錄這筆在 1.2 秒結束。上游照樣把 6 塊送完，picker 也照樣收到全部 body 與 `end_of_stream=true`，跟正常結束分不出來
+- 對照組：同一個閘道，route 不掛 picker、直接指上游，用戶端斷線後上游約 1 秒就收到 `BrokenPipe`。也就是說，**掛上 picker 後，用戶端斷線時 vLLM 會繼續生成到結束**。這是 agentgateway 的行為，picker 這側改不了；單子「不改 agentgateway」，所以只回報
+- 對評分有用的一點：picker 看得到每一筆的開始與結束，能精確算「自己送出、還沒結束」的筆數。這可以取代「上次輪詢後送出的筆數」這個近似值。要不要換算法由協調決定，我沒改
+
+### 4. 回的位址不在上游清單：看 `destinationMode`
+- `passthrough`：閘道不檢查，picker 回什麼就連什麼（IP 或主機名都行）。實測回一個沒有服務的位址，得到 `503 upstream connection failed`。這個模式下閘道設定不必列實例，實例清單只有 picker 設定一份
+- `validated`（預設）：位址要對得上閘道設定頂層 `workloads` 的 IP 與連接埠。實測：清單內 200；清單外的 IP 503 `no backends available`；同 IP 但連接埠不在清單也 503；主機名 503（只能用 IP）
+- 本案每台主機的生成式模型有 8000、8001 兩個連接埠。`validated` 要寫成同一個 IP 兩筆 workload，各自把服務連接埠對到 8000、8001，實測這樣兩個連接埠都收（8001 那筆到了上游，只是假 vLLM 沒聽 8001 所以 connection refused）
+- 選哪個模式要協調決定：`passthrough` 只維護一份清單，但 picker 回錯位址閘道照連；`validated` 閘道會擋，但兩份清單要一起改，漏改的實例會一直 503
+
+### 5. 語言建議：Go，以上游的輕量參考實作為底
+- Python（grpcio）要自己寫：ext_proc 串流處理含 body 回送、`/metrics` 輪詢與 Prometheus 文字解析、評分、一致性雜湊、設定載入、OTel span。估計程式約 500 行、測試約 400 行。proto 要從 Envoy 取兩個檔產生 Python stub 放進 repo，或在建置時產生。測試照本 repo 現有的 `unittest`，可以加進 CI 的 python-tests；端到端照 `otel/nginx/test/run.sh` 用 Docker 腳本
+- Go：上游 Gateway API Inference Extension v1.6.2 的參考實作已經改名為 `pkg/lwepp`（lightweight EPP，原本含評分器的完整版已不在這個 repo），共 1724 行。可以留 ext_proc 處理（`handlers/`，約 560 行），換掉綁 Kubernetes 的 `controller/`、`datastore/`（約 600 行，靠 InferencePool 與 Pod 的 reconciler 找實例），改成讀設定檔與輪詢。估計自己寫約 500 行、改寫約 300 行、測試約 500 行。測試用 `go test`，CI 要新增一個 job 並固定 Go 版本；端到端同上
+- 理由一：第 1 題實測發現 picker 在資料路徑上，每筆串流的每一塊都要經過 picker 回送。Go 處理這種大量小訊息比 Python grpcio 穩。Python 的吞吐量我沒有實測，這點是推估
+- 理由二：第 2 題 picker 掛掉就是全部 500，picker 是單點。Go 編成單一執行檔，部署方式跟 agentgateway 一樣，不必在閘道主機上另備 Python 環境
+- 代價：本 repo 現在只有 Python，加 Go 要新的工具鏈、CI job 與技術 skill 的版本表。若協調要維持單一語言，Python 做得出來，只是吞吐量要在驗收 5 加一項量測
+
+### 6. vLLM `/metrics` 指標名稱
+
+出處：vLLM v0.34.0（commit `62d4bc3`）的 `vllm/v1/metrics/loggers.py`，說明在 `docs/design/metrics.md`。
+
+| 用途 | 指標 | 型別 |
+|---|---|---|
+| 執行中 | `vllm:num_requests_running` | Gauge |
+| 排隊 | `vllm:num_requests_waiting` | Gauge |
+| KV cache 用量 | `vllm:kv_cache_usage_perc`（0 到 1，1 是 100%） | Gauge |
+| 搶佔次數 | `vllm:num_preemptions`（累計，Prometheus 輸出名稱多一個 `_total`） | Counter |
+
+- 標籤是 `model_name` 與 `engine`。一個實例開多個 engine（data parallel）時，同一個指標會有多列，要加總
+- 舊名 `vllm:gpu_cache_usage_perc` 在 v0.34.0 原始碼已經找不到。實例的 vLLM 版本若比較舊，要先確認名稱。這正是單子「最容易漏的地方」第一條，讀不到預期指標時要算成不健康
+- pooling 模型（向量、重排）應該也有執行中與排隊這兩個指標。v1 引擎的生成與 pooling 走同一個 scheduler 與 Prometheus logger，指標註冊沒有依模型類別分支。KV cache 用量對只有 encoder 的模型可能一直是 0。這是讀原始碼的結論，手邊沒有 GPU，沒有實際起 pooling 模型驗證
+
+### 要協調決定的
+1. 單子寫「picker 不在資料路徑上」，實測不成立。這會影響效能要求與第 5 題的語言選擇
+2. 沒有 failOpen：picker 掛掉時 `/v1/chat/completions` 全部 500。可以接受嗎？還是要在部署那張單處理（例如由 systemd 自動重啟）
+3. 用戶端斷線後 vLLM 繼續生成。可以接受，或要往 agentgateway 上游回報
+4. `destinationMode` 用 `passthrough` 還是 `validated`
+5. 語言：Go 或 Python
+6. 「自己送出的筆數」要不要改成「自己送出、還沒結束的筆數」（第 3 題）
