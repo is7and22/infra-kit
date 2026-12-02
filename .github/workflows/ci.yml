@@ -49,6 +49,35 @@ jobs:
       - name: nginx 片段：nginx -t、重複 include、傳播
         run: ./otel/nginx/test/run.sh
 
+  endpoint-picker:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: endpoint-picker
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: endpoint-picker/go.mod
+          cache-dependency-path: endpoint-picker/go.sum
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: go vet
+        run: go vet ./... && go vet -tags e2e ./...
+      - name: go test
+        run: go test -race -count=1 ./...
+
+  endpoint-picker-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: endpoint-picker/go.mod
+          cache-dependency-path: endpoint-picker/go.sum
+      - name: agentgateway 1.7.0 + picker + 假 vLLM
+        run: ./endpoint-picker/test/e2e/run.sh
+
   pre-commit:
     runs-on: ubuntu-latest
     steps:

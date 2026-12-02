@@ -1,0 +1,200 @@
+# endpoint-picker：依顯卡負載替生成式模型選 vLLM 實例
+
+掛在 agentgateway standalone 的推論路由擴充點（`inferenceRouting.endpointPicker`，Envoy ext_proc 協定）。每秒輪詢每個 vLLM 實例的 `/metrics`，算出每個生成式實例的分數，回覆閘道「這筆送哪個實例」。同一張卡上的小模型（向量、重排、編碼器）很忙時，那張卡上的生成式實例分數會變高。
+
+```
+後台 → agentgateway（/v1/chat/completions 路由）→ picker（gRPC，127.0.0.1）回目的地
+     → agentgateway 轉發到 vLLM 實例；請求與回應的 body 逐塊經過 picker
+```
+
+- 每個閘道旁邊跑一個 picker，走 127.0.0.1。picker 之間不互通
+- 只有生成式模型的路由進 picker。小模型走 agentgateway 內建的負載平衡
+- 對接的 agentgateway 版本：`ghcr.io/agentgateway/agentgateway:v1.7.0`
+
+## 項目怎麼引用
+
+git submodule 掛在 `vendor/infra-kit`，指到 tag（見根目錄 `README.md`「版本」）。在有 Go 1.27.4 的機器上編成單一執行檔。建置要連網抓 Go 模組；部署主機不能連網時，在別台編好再複製執行檔：
+
+```sh
+cd vendor/infra-kit/endpoint-picker
+CGO_ENABLED=0 go build -o endpoint-picker ./cmd/endpoint-picker
+```
+
+子命令：
+
+| 子命令 | 用途 |
+|---|---|
+| `endpoint-picker serve --config picker.yaml` | 起 ext_proc gRPC 與狀態端點 |
+| `endpoint-picker gateway-config --config picker.yaml` | 由 picker 設定產出 agentgateway 設定到 stdout |
+
+結束碼：0 正常；2 參數、設定檔或環境錯（設定格式錯、連接埠被占用）。
+
+## 設定
+
+範例：[`picker.example.yaml`](picker.example.yaml)（三台主機共 15 個實例）。只寫要改的欄位，沒寫的用下表的預設值。未知欄位會報錯，避免拼錯欄位名時預設值默默生效。
+
+實例：
+
+| 欄位 | 說明 |
+|---|---|
+| `address` | `ip:port`。只能用 IP，閘道的 validated 模式不認主機名 |
+| `kind` | `generative`（要評分）或 `small`（只算鄰居負載） |
+| `host`、`gpu` | 所在主機與卡號。`host` 與 `gpu` 都相同的實例算同卡 |
+
+其餘欄位與預設值：
+
+| 欄位 | 預設 | 說明 |
+|---|---|---|
+| `listen` | `127.0.0.1:9002` | ext_proc gRPC |
+| `status_listen` | `127.0.0.1:9003` | `/healthz`、`/readyz`、`/status` |
+| `poll.interval` | `1s` | 輪詢間隔 |
+| `poll.timeout` | `800ms` | 單次輪詢逾時，不能超過間隔 |
+| `poll.failure_threshold` | `3` | 連續失敗幾次摘除 |
+| `poll.path` | `/metrics` | |
+| `metrics.running` | `vllm:num_requests_running` | 執行中 |
+| `metrics.waiting` | `vllm:num_requests_waiting` | 排隊 |
+| `metrics.kv_cache` | `vllm:kv_cache_usage_perc` | KV cache 用量（0 到 1），只對生成式實例要求。多個 engine 時取最大值，其餘指標加總 |
+| `scoring.running_weight` | `1` | |
+| `scoring.waiting_weight` | `2` | |
+| `scoring.sent_weight` | `1` | 上次輪詢後自己送出的筆數 |
+| `scoring.neighbor_weight` | `1` | 同卡鄰居負載的權重 |
+| `scoring.cost.generative` | `1` | 成本係數 |
+| `scoring.cost.small` | `0.1` | |
+| `scoring.kv_cache_threshold` | `0.9` | KV cache 用量超過這個值加罰 |
+| `scoring.kv_cache_penalty` | `6` | 等於 3 筆排隊；大於會話容忍差距 3，快滿的實例不會靠黏著繼續收新會話 |
+| `session.header` | `x-session-id` | 會話標頭，不分大小寫 |
+| `session.tolerance` | `3` | 偏好實例的分數不高於最低分加這個值就用它 |
+| `gateway.*` | 見範例 | 只給 `gateway-config` 用：服務名、連接埠、閘道監聽埠、路徑前綴。`listen` 是 `0.0.0.0` 這類位址時 `gateway-config` 報錯，因為它也是閘道連 picker 的位址 |
+
+指標名稱是 vLLM v0.34.0 的（`vllm/v1/metrics/loggers.py`）。舊名 `vllm:gpu_cache_usage_perc` 在 v0.34.0 已經沒有。讀不到預期的指標時，那次輪詢算失敗並記錯誤 log（`/metrics 沒有預期的指標：…`），不會當成 0。
+
+### 評分
+
+只對生成式實例評分，分數最低的收下：
+
+```
+分數 = 自己的（執行中×1 + 排隊×2 + 上次輪詢後自己送出的筆數×1）× 成本係數
+     + Σ 同卡其他實例的（執行中×1 + 排隊×2）× 各自的成本係數 × 鄰居權重
+     + KV cache 超過 0.9 時加 6
+```
+
+- 同分時取設定檔順序在前的
+- 「自己送出的筆數」在該實例輪詢成功時歸零，只扣掉輪詢開始前送出的。它讓同一個輪詢間隔內的連續請求分散開，也減輕兩個 picker 同時看到同一個最閒實例的情況
+- 被摘除的鄰居不計入。還沒到摘除門檻的實例沿用上一次的指標
+- 會話黏著：請求帶會話標頭時，用 rendezvous hashing（一致性雜湊）在可評分的實例中算出偏好實例。偏好實例的分數不高於最低分加 3 就用它，否則選最低分。摘除一個實例時，只有原本落在它上面的會話換實例
+
+### 退路（fail-open）
+
+行程活著就一定回目的地。下列情況不評分，改在設定的生成式實例間輪流選（不看健康與指標）：
+
+| 情況 | span 的 `endpoint_picker.fallback_reason` |
+|---|---|
+| 沒有可評分的實例：全部摘除、第一次輪詢成功之前、指標過期（最後一次成功超過 `failure_threshold × interval + timeout`） | `no_healthy_instance` |
+| 評分時 panic | `panic` |
+| 分數算出 NaN 或無限大 | `invalid_score` |
+
+每條 ext_proc stream 各自 recover panic，一條出錯不影響其他請求。評分以外的 request headers 處理 panic 時同樣走退路，但這時 span 已結束，原因只記在 log（`處理 request headers 時 panic，走退路`）。輪詢的 panic 也會 recover，算那一輪失敗。
+
+## agentgateway 那一側
+
+閘道用 `destinationMode: validated`：picker 回的位址要對得上閘道設定的 `workloads`（IP 與連接埠都要對），對不上回 503 `no backends available`。兩份位址清單由 `gateway-config` 從 picker 設定產出，**位址只改 picker 設定，再重新產出閘道設定**，兩份一起部署。
+
+```sh
+endpoint-picker gateway-config --config picker.yaml > agentgateway-epp.yaml
+agentgateway -f agentgateway-epp.yaml --validate-only
+```
+
+產出的是一份可以直接載入的設定（範例設定產出的片段）：
+
+```yaml
+workloads:                      # 每個生成式實例一筆；同主機的 8000、8001 各一筆
+  - uid: default/gpu-a-gpu1-8001
+    name: gpu-a-gpu1-8001
+    namespace: default
+    workloadIps:
+      - 192.0.2.11
+    protocol: TCP
+    services:
+      default/chat:
+        "8000": 8001            # 服務連接埠 8000 對到實例的 8001
+services:
+  - name: chat
+    namespace: default
+    hostname: chat
+    vips: []
+    ports:
+      "8000": 8000
+binds:
+  - port: 8080
+    listeners:
+      - name: default
+        protocol: HTTP
+        routes:
+          - name: chat
+            matches:
+              - path:
+                  pathPrefix: /v1/chat/completions
+            backends:
+              - service:
+                  name: default/chat
+                  port: 8000
+                policies:
+                  inferenceRouting:
+                    endpointPicker:
+                      host: 127.0.0.1:9002
+                    destinationMode: validated
+```
+
+項目的閘道還有小模型的路由時，把 `workloads`、`services` 整段併進項目的設定，`/v1/chat/completions` 路由的 `backends` 照上面寫。`inferenceRouting` 只能掛在 `service` backend 上。
+
+## 狀態端點與觀測
+
+| 端點 | 回應 |
+|---|---|
+| `GET /healthz` | 行程活著就 200（給存活檢查） |
+| `GET /readyz` | gRPC 已在聽且第一輪輪詢做完才 200（給就緒檢查）。沒有健康實例也算就緒，因為會走退路 |
+| `GET /status` | JSON：每個實例的健康、連續失敗次數、指標、送出筆數、分數、最後錯誤 |
+
+log 是 JSON，寫 stderr。實例摘除、恢復、每次輪詢失敗、走退路都有一行。
+
+OTel：每次決策一個 span `endpoint_picker.pick`，從請求的 `traceparent` 接上同一條 trace。設定照 [`otel/README.md`](../otel/README.md) 的應用端環境變數（`OTEL_SERVICE_NAME`、`OTEL_RESOURCE_ATTRIBUTES`、`OTEL_EXPORTER_OTLP_ENDPOINT`），只送 traces。沒設 `OTEL_EXPORTER_OTLP_ENDPOINT` 或 `OTEL_TRACES_EXPORTER=none` 時不匯出，`/status` 的 `tracing_exported` 是 `false`。
+
+| span 屬性 | 內容 |
+|---|---|
+| `endpoint_picker.selected` | 選中的 `ip:port` |
+| `endpoint_picker.scores` | 每個可評分實例 `ip:port=分數` |
+| `endpoint_picker.session` | 請求有沒有帶會話標頭 |
+| `endpoint_picker.sticky` | 選中的是不是會話的偏好實例 |
+| `endpoint_picker.fallback`、`endpoint_picker.fallback_reason` | 有沒有走退路、原因 |
+
+## 測試
+
+在 repo 根目錄跑：
+
+```sh
+cd endpoint-picker && go vet ./... && go test ./...   # 單元測試，只要 Go
+./endpoint-picker/test/e2e/run.sh                      # 端到端，要 Go 與 Docker
+```
+
+| 測試 | 守什麼 |
+|---|---|
+| `internal/picker` | 評分、鄰居、送出筆數、會話黏著、一致性雜湊、健康摘除與恢復、讀不到指標、退路三種情況 |
+| `internal/extproc` | 目的地標頭、body 逐塊原樣回送、trailers 回覆、span 屬性與 trace 接續、panic 時走退路 |
+| `internal/config`、`internal/metrics`、`internal/gwconfig` | 未知欄位報錯、範例設定可載入、指標加總與缺指標報錯、產出的閘道設定 |
+| `test/e2e/run.sh` | agentgateway v1.7.0 + picker + 4 個假 vLLM（兩個同 IP 不同連接埠）：產出的閘道設定通過 `--validate-only`；請求送到 picker 選的實例；串流逐塊與直連一致；全部 `/metrics` 回 500 時走退路；停掉 picker 回 500、重啟後恢復 |
+
+## 已知限制
+
+數字是 2026-12-02 在 macOS 的 Docker Desktop 上跑 `test/e2e/run.sh` 量的，假 vLLM 每塊間隔 50 ms。
+
+- picker 行程停掉（OOM、重啟、被殺）時，該閘道的 `/v1/chat/completions` 回 500：agentgateway v1.7.0 standalone 的 `inferenceRouting` 沒有 failOpen 設定（`failureMode` 欄位載入時被擋），程式寫死 fail-closed。實測 picker 停掉後請求約 2 ms 回 500，不等逾時。重新啟動到 `/readyz` 就緒約 60 到 100 ms（從 `docker start` 起算，不含行程管理器發現與重啟的時間）。自動重啟由部署端負責
+- picker 在資料路徑上：agentgateway 把請求與回應的 body 固定用 `FULL_DUPLEX_STREAMED` 送給 picker，picker 逐塊回送，閘道才往下送。實測首字延遲中位數（各 20 筆），直連 1.1 到 1.2 ms、經閘道與 picker 3.7 到 4.0 ms，差 2.6 到 2.8 ms（跑三次）
+- 用戶端中途斷線時，vLLM 會繼續生成到結束：掛了 picker 的路由，閘道在用戶端斷線後仍把上游讀到結束（實測用戶端 1.2 秒斷線，上游照樣送完 3 秒的 6 塊）。同一個閘道不掛 picker 的路由，上游約 1 秒就收到斷線。這是 agentgateway 的行為，picker 這側改不了
+- 小模型的指標讀不到時，它算不健康、不計入鄰居負載，共用卡上的生成式實例看起來比實際閒。沒有額外警示，只有每秒一行 `輪詢失敗` 的 log；`/status` 裡該小模型的 `healthy` 是 `false`、`last_error` 寫原因。pooling 模型（向量、重排）會不會輸出 `vllm:num_requests_running` 與 `vllm:num_requests_waiting` 還沒在實機確認，部署後先看 `/status`
+- 退路不看負載：第一次輪詢成功之前（起動後約一個輪詢間隔內）、全部實例摘除時，請求在所有生成式實例間輪流送，包括已經掛掉的實例，送到掛掉的實例時閘道回 503
+- 實例位址的兩份清單（picker 設定、閘道的 `workloads`）要一起部署。只改了 picker 設定、沒重新產出閘道設定時，新位址的請求閘道回 503；這時 picker 這側看不到錯誤，只有閘道的 log 有 `no backends available`
+- 改 picker 設定要重新啟動行程，沒有熱載入
+
+## 出處與授權
+
+`internal/extproc/server.go` 改寫自 [kubernetes-sigs/gateway-api-inference-extension](https://github.com/kubernetes-sigs/gateway-api-inference-extension) v1.6.2（commit `50872e0`）的 `pkg/lwepp/handlers/` 與 `pkg/common/envoy/`，Apache License 2.0，全文在 [`third_party/LICENSE-gateway-api-inference-extension`](third_party/LICENSE-gateway-api-inference-extension)。修改處寫在該檔檔頭。上游綁 Kubernetes 的實例來源（InferencePool、Pod 的 reconciler 與 datastore）沒有帶進來，換成設定檔加輪詢。

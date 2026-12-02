@@ -8,6 +8,7 @@
 |---|---|
 | `ansible-facts/` | `infra-kit-expert` |
 | `otel/` | `infra-kit-expert` |
+| `endpoint-picker/` | `infra-kit-expert` |
 | `.github/workflows/`、`.pre-commit-config.yaml`、根目錄 `README.md` | `infra-kit-expert` |
 | `docs/tasks/` | 不必載 |
 
@@ -23,6 +24,7 @@
 | `otel/check/`、`otel/collector/` | `.github/workflows/ci.yml` 的 `python-tests`（只用標準函式庫，系統 python3 可跑） |
 | `otel/collector/config.yaml` 的 `otelcol validate` | `.github/workflows/ci.yml` 的 `collector-validate`（要 Docker） |
 | `otel/nginx/` | `./otel/nginx/test/run.sh`（要 Docker） |
+| `endpoint-picker/` | `endpoint-picker/README.md`「測試」（要 Go；端到端要 Docker） |
 | 全部 | `pre-commit run --all-files` |
 
 CI 的完整清單在 `.github/workflows/ci.yml`。

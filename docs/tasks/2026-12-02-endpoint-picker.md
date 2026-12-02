@@ -152,3 +152,48 @@ authorized: 「派工先寫 agentgetway 的 picker」（2026-12-02，使用者�
 4. `destinationMode` 用 `passthrough` 還是 `validated`
 5. 語言：Go 或 Python
 6. 「自己送出的筆數」要不要改成「自己送出、還沒結束的筆數」（第 3 題）
+
+17:42 backend-endpoint-picker：收到協調 [決定]（使用者 2026-12-02「用 go 寫」），照下列各點實作：
+
+| 題 | 決定 |
+|---|---|
+| picker 在資料路徑上、閘道沒有 failOpen | 接受。README 已知限制寫明；picker 提供存活與就緒端點，自動重啟由部署單處理 |
+| picker 內部 | fail-open：行程活著就一定回目的地。評分出錯、指標全部過期或讀不到、全部摘除時，在設定的生成式實例間輪流選，span 記 `fallback` 與原因；每條 stream 各自 recover panic |
+| 斷線後上游繼續生成 | 寫進 README 已知限制並附實測數字，不對外回報 |
+| `destinationMode` | `validated`。picker 提供 `gateway-config` 子命令，從 picker 設定產出閘道的 workloads 與 route；測試要過 agentgateway 1.7.0 `--validate-only` |
+| 語言 | Go，改寫 GIE v1.6.2 `pkg/lwepp` 的 ext_proc handlers，換掉 Kubernetes 的 controller 與 datastore；出處與授權寫進 README 與檔頭；Go 版本固定在 go.mod；CI 加 go test、go vet |
+| 送出筆數 | 維持「上次輪詢後自己送出的筆數」 |
+| 驗收 5 加項 | 串流逐塊原樣送回（內容與塊數和直連一致），首字延遲與直連的差值寫進進度 |
+| 驗收加項（退路） | 評分 panic、全部 `/metrics` 回 500、全部摘除三種情況請求都送達；拿掉退路時要紅 |
+
+17:49 backend-endpoint-picker：實作完成，驗收 1 到 6 都綠。
+
+| 驗收 | 結果 |
+|---|---|
+| 1 評分 | `TestBusyNeighborsSendToDedicatedCard` 選專用卡，共用卡分數 12；鄰居權重預設改 0 時紅 |
+| 2 送出筆數 | `TestBurstWithinPollIntervalSpreads` 5 筆分散；拿掉送出筆數時 5 筆全落在同一實例而紅 |
+| 3 會話黏著 | 差 3 時連選偏好實例、差 3.5 時改選最低分；`<=` 改 `<` 時紅。偏好實例被摘除後不再被選（`TestSessionMovesOffRemovedPreferred`，改成在全部實例中算偏好時紅） |
+| 4 健康 | 2 次失敗不摘除、3 次摘除、恢復後加回；讀不到預期指標算失敗並記 log |
+| 退路 | 評分 panic、全部 `/metrics` 回 500、全部摘除、第一次輪詢前、指標過期都回目的地；退路改回空決策時四支紅 |
+| 5 端到端 | `test/e2e/run.sh`：agentgateway v1.7.0 + picker + 4 個假 vLLM（其中兩個同 IP 的 8000、8001）。產出的閘道設定過 `--validate-only`；請求送到 picker 選的實例；全部 `/metrics` 回 500 時 4 筆輪流送到 4 個實例；停掉 picker 回 500 |
+| 5 加項 | 串流 8 塊，內容與塊數和直連一致。首字延遲中位數（各 20 筆，跑三次）：直連 1.1 到 1.2 ms，經閘道 3.7 到 4.0 ms，差 2.6 到 2.8 ms |
+| 重啟到就緒 | `docker stop` 或 `kill -9` 後閘道約 1 到 2 ms 回 500；`docker start` 到 `/readyz` 就緒 59 到 97 ms |
+| 6 | `pre-commit run --all-files` 綠；CI 加 `endpoint-picker`（gofmt、go vet、`go test -race`）與 `endpoint-picker-e2e` 兩個 job |
+
+數字是 macOS 的 Docker Desktop 上量的，假 vLLM 每塊間隔 50 ms。
+
+diff 審查：唯讀子代理載了 `infra-kit-expert`，必修 1、可修 9。
+
+| 審查意見 | 處理 |
+|---|---|
+| 必修：三個 `.DS_Store` 被 commit | 已修：從 commit 拿掉，`.gitignore` 加 `.DS_Store` |
+| 偏好實例只在可評分實例中算，沒有經過 `Pick` 的測試 | 已修：加 `TestSessionMovesOffRemovedPreferred` |
+| KV cache 用量多個 engine 時被加總 | 已修：KV 取最大值，其餘加總；加 `TestRatioMetricTakesMax` |
+| 小模型指標讀不到時鄰居負載等於歸零 | 已修：寫進 README 已知限制，並寫明 `/status` 怎麼看出來 |
+| 輪詢 goroutine 沒有 recover | 已修：每個抓取與整輪輪詢各包 recover，算這輪失敗 |
+| 進度沒寫驗收結果 | 已修：即本則 |
+| CI 沒跑 `-race`，沒有併發測試 | 已修：加 `TestConcurrentPollAndPick`，CI 改 `go test -race` |
+| `gateway.*` 連接埠沒驗、`listen` 是 0.0.0.0 時產出連不到的位址 | 已修：`Validate` 檢查連接埠範圍；`gateway-config` 遇到 0.0.0.0 報錯 |
+| request headers 處理 panic 時 span 沒有退路屬性 | 改 README：評分 panic 記在 span；其他 panic 走退路、只記 log |
+| `go build` 要連網 | 已修：README 寫明離線主機在別台編好再複製 |
+| 不修：`serve` 執行期錯誤用結束碼 2 | picker 不是檢查工具，沒有「檢查不合」這一類；README 已寫 0 與 2 |

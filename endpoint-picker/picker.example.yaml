@@ -1,0 +1,33 @@
+# endpoint-picker 設定範例。位址與主機名都是假的（192.0.2.0/24 是文件保留段）。
+# 只列要改的欄位即可，沒寫的用預設值（見 README「設定」）；未知欄位會報錯。
+listen: 127.0.0.1:9002         # ext_proc gRPC，agentgateway 連這裡
+status_listen: 127.0.0.1:9003  # /healthz、/readyz、/status
+
+gateway:                       # gateway-config 子命令產出閘道設定用
+  namespace: default
+  service: chat
+  service_port: 8000
+  bind_port: 8080
+  path_prefix: /v1/chat/completions
+
+# 每台主機兩張卡：GPU 0 只跑生成式；GPU 1 跑生成式與三個小模型。
+# 同卡關係由 host 加 gpu 相同推出。kind 是 generative 或 small。
+instances:
+  # gpu-a
+  - {address: 192.0.2.11:8000, kind: generative, host: gpu-a, gpu: 0}  # 生成式（專用卡）
+  - {address: 192.0.2.11:8001, kind: generative, host: gpu-a, gpu: 1}  # 生成式（共用卡）
+  - {address: 192.0.2.11:8002, kind: small     , host: gpu-a, gpu: 1}  # 向量
+  - {address: 192.0.2.11:8003, kind: small     , host: gpu-a, gpu: 1}  # 重排
+  - {address: 192.0.2.11:8004, kind: small     , host: gpu-a, gpu: 1}  # 編碼器
+  # gpu-b
+  - {address: 192.0.2.12:8000, kind: generative, host: gpu-b, gpu: 0}  # 生成式（專用卡）
+  - {address: 192.0.2.12:8001, kind: generative, host: gpu-b, gpu: 1}  # 生成式（共用卡）
+  - {address: 192.0.2.12:8002, kind: small     , host: gpu-b, gpu: 1}  # 向量
+  - {address: 192.0.2.12:8003, kind: small     , host: gpu-b, gpu: 1}  # 重排
+  - {address: 192.0.2.12:8004, kind: small     , host: gpu-b, gpu: 1}  # 編碼器
+  # gpu-c
+  - {address: 192.0.2.13:8000, kind: generative, host: gpu-c, gpu: 0}  # 生成式（專用卡）
+  - {address: 192.0.2.13:8001, kind: generative, host: gpu-c, gpu: 1}  # 生成式（共用卡）
+  - {address: 192.0.2.13:8002, kind: small     , host: gpu-c, gpu: 1}  # 向量
+  - {address: 192.0.2.13:8003, kind: small     , host: gpu-c, gpu: 1}  # 重排
+  - {address: 192.0.2.13:8004, kind: small     , host: gpu-c, gpu: 1}  # 編碼器

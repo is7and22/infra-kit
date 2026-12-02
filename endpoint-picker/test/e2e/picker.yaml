@@ -1,0 +1,11 @@
+# 端到端測試用。192.0.2.0/24 是 run.sh 建的 docker 網段。
+# picker 跑在閘道容器的網路命名空間裡（--network container:），走 127.0.0.1，跟正式擺法一樣。
+listen: 127.0.0.1:9002
+status_listen: 0.0.0.0:9003
+gateway:
+  bind_port: 8080
+instances:
+  - {address: 192.0.2.11:8000, kind: generative, host: e2e-a, gpu: 0}
+  - {address: 192.0.2.11:8001, kind: generative, host: e2e-a, gpu: 1}  # 同 IP 不同連接埠
+  - {address: 192.0.2.12:8000, kind: generative, host: e2e-b, gpu: 0}
+  - {address: 192.0.2.13:8000, kind: generative, host: e2e-c, gpu: 0}

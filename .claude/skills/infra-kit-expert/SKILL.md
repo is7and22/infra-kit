@@ -1,6 +1,6 @@
 ---
 name: infra-kit-expert
-description: infra-kit 的技術棧與版本，以及 linter、pre-commit 抓不到的寫法（ansible callback 與 filter 的形狀、元件被項目以 tag 引用、靜默失敗要有測試擋）。使用時機：改 infra-kit 的 ansible-facts/、otel/、.github/、.pre-commit-config.yaml 或根目錄 README 時，與審查這些路徑的 diff 時。
+description: infra-kit 的技術棧與版本，以及 linter、pre-commit 抓不到的寫法（ansible callback 與 filter 的形狀、元件被項目以 tag 引用、靜默失敗要有測試擋）。使用時機：改 infra-kit 的 ansible-facts/、otel/、endpoint-picker/、.github/、.pre-commit-config.yaml 或根目錄 README 時，與審查這些路徑的 diff 時。
 ---
 
 # infra-kit 技術 skill
@@ -23,6 +23,9 @@ description: infra-kit 的技術棧與版本，以及 linter、pre-commit 抓不
 | OTel Python 套件（給項目照裝） | `opentelemetry-distro==0.66b2`、`opentelemetry-exporter-otlp-proto-http==1.45.2` | `otel/python/README.md` |
 | OpenObserve（`check_trace.py` 欄位名實測的版本） | v1.1.2 | `otel/README.md`「串接檢查」 |
 | pre-commit 共用檢查 | `is7and22/dev-checks` v0.2.0 | `.pre-commit-config.yaml` |
+| Go（`endpoint-picker/`） | 1.27.4（`go.mod` 的 `go` 行；CI 的 setup-go 讀它） | `endpoint-picker/go.mod`、`endpoint-picker/test/e2e/Dockerfile` |
+| agentgateway（`endpoint-picker/` 對接與端到端測試） | `ghcr.io/agentgateway/agentgateway:v1.7.0`（tag 要帶 `v`） | `endpoint-picker/test/e2e/run.sh`、`endpoint-picker/README.md` |
+| Go 測試 | 標準庫 `testing`；端到端用 build tag `e2e` | `.github/workflows/ci.yml` |
 
 出處欄只列代表的檔。改版本時用 `git grep -n '<舊版號>'` 找出所有寫到它的地方（README、檔頭註解、測試、CI）一起改，不然 CI 跟 README 寫的指令跑在不同版本上。
 
