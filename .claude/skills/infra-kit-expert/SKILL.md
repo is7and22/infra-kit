@@ -1,6 +1,6 @@
 ---
 name: infra-kit-expert
-description: infra-kit 的技術棧與版本，以及 linter、pre-commit 抓不到的寫法（ansible callback 與 filter 的形狀、元件被項目以 tag 引用、靜默失敗要有測試擋）。使用時機：改 infra-kit 的 ansible-facts/、otel/、.github/ 或根目錄 README 時，與審查這些路徑的 diff 時。
+description: infra-kit 的技術棧與版本，以及 linter、pre-commit 抓不到的寫法（ansible callback 與 filter 的形狀、元件被項目以 tag 引用、靜默失敗要有測試擋）。使用時機：改 infra-kit 的 ansible-facts/、otel/、.github/、.pre-commit-config.yaml 或根目錄 README 時，與審查這些路徑的 diff 時。
 ---
 
 # infra-kit 技術 skill
@@ -24,7 +24,7 @@ description: infra-kit 的技術棧與版本，以及 linter、pre-commit 抓不
 | OpenObserve（`check_trace.py` 欄位名實測的版本） | v1.1.2 | `otel/README.md`「串接檢查」 |
 | pre-commit 共用檢查 | `is7and22/dev-checks` v0.2.0 | `.pre-commit-config.yaml` |
 
-改版本時，表上同一列的出處檔要一起改，不然 CI 跟 README 寫的指令跑在不同版本上。
+出處欄只列代表的檔。改版本時用 `git grep -n '<舊版號>'` 找出所有寫到它的地方（README、檔頭註解、測試、CI）一起改，不然 CI 跟 README 寫的指令跑在不同版本上。
 
 ## 寫法
 
@@ -32,18 +32,18 @@ description: infra-kit 的技術棧與版本，以及 linter、pre-commit 抓不
 
 ### 1. 範例與假資料只用保留位址、保留網域
 
-pre-commit 只擋幾個已知的客戶樣式，換一個客戶的位址就擋不到。位址用 `192.0.2.0/24`、`198.51.100.0/24`，網域用 `example.org`，主機名用看得出是假的名字。
+規定在根目錄 `README.md` 第二段。README 沒寫、要補的兩點：主機名也要看得出是假的；說明要舉實際項目時用 `<項目>`、`<組織>` 佔位，不寫真名。pre-commit 只擋幾個已知樣式，換一個客戶就擋不到，所以靠寫的人自己守。
 
 - 實例：`ansible-facts/tests/project/ansible/inventory/` 的主機只用這兩段保留位址；`.github/workflows/ci.yml` 的 Collector 驗證用 `https://o2.example.org/api/demo` 與假認證
-- 寫說明時要舉實際項目的例子，用 `<項目>`、`<組織>` 佔位，不寫真名（`otel/README.md` 的服務名表）
+- `otel/README.md` 的服務名表用 `<項目>-api` 佔位
 
 ### 2. 元件要能被項目以 tag 引用，不依賴 main 或 repo 根目錄
 
-項目把本 repo 用 submodule 掛在 `vendor/infra-kit` 或 `ansible/vendor/infra-kit`，指到 tag。所以：
+掛載點與指到 tag 的做法見 `otel/README.md`、`ansible-facts/README.md` 的「項目怎麼引用」。寫元件時要守的：
 
 - 元件內互相引用用相對自身檔案的路徑，不靠目前工作目錄或 repo 根。實例：`ansible-facts/ansible_facts.py` 用 `HERE / 'filter_plugins' / 'connection_links.py'` 載 filter
-- 給項目用的指令寫成項目根目錄看到的路徑（`vendor/infra-kit/...`），不寫本 repo 的相對路徑。實例：`otel/README.md`「串接檢查」、`ansible-facts/README.md`「執行環境」
-- 不相容的改動（欄位改名、結束碼改義、規則代號改義）要讓協調知道，它決定升主版號；不靠「項目會跟 main」
+- 給項目用的指令從項目那一端看路徑，用該元件 README 寫的掛載點，不寫本 repo 內的相對路徑。實例：`otel/README.md`「串接檢查」寫 `vendor/infra-kit/otel/...`；`ansible-facts/README.md`「執行環境」寫 `ansible/vendor/infra-kit/...`，`ansible.cfg` 範例則相對 `ansible/` 寫 `./vendor/infra-kit/...`
+- 欄位改名、結束碼改義、規則代號改義都算不相容（升版規則見根目錄 `README.md`「版本」），回報協調
 
 ### 3. 給項目執行的 Python 只用標準函式庫，或明寫要哪個環境
 
@@ -80,18 +80,18 @@ pre-commit 只擋幾個已知的客戶樣式，換一個客戶的位址就擋不
 命令列工具照這個分法，讓項目的 CI 分得出「事實不對」與「指令打錯」。2 不等逾時、不重試。
 
 - 實例：`otel/check/check_trace.py` 的 `CheckError` 直接結束碼 2；`ansible-facts/ansible_facts.py` 檔頭的結束碼說明
-- 「挑不到結果」不算 1：轉接器照樣寫出 json，在 `problem`、`problems` 點名，交給讀的一方（`ansible-facts/README.md` 的結束碼表）
+- 新增一種失敗時先分它屬於哪一類。轉接器的「挑不到結果」不是 1，分法見 `ansible-facts/README.md` 的結束碼表
 
 ### 7. 版本一律寫死
 
-映像 tag、pip 套件、uv 都寫完整版號，不寫 `latest`、不寫範圍。CI 跟 README 寫同一版（見技術棧表的出處欄）。
+元件執行與測試用到的映像 tag、pip 套件、uv 都寫完整版號，不寫 `latest`、不寫範圍。CI 跟 README 寫同一版（見技術棧表的出處欄）。目前的例外：`.github/workflows/ci.yml` 的 pre-commit job 是 `pip install pre-commit` 沒有版號，它只跑檢查、不驗元件行為。
 
 - 實例：`.github/workflows/ci.yml` 的 `ansible-core==2.22.0`、`otel/opentelemetry-collector-contrib:0.165.0`；`otel/nginx/test/run.sh` 的預設映像
 
 ## 審查 diff 時看
 
 - 新增的位址、網域、主機名是不是保留值（寫法 1）
-- 新增的路徑是不是相對元件自身、項目端的指令是不是寫 `vendor/infra-kit/...`（寫法 2）
+- 元件內的路徑是不是相對自身檔案；項目端的指令是不是用該元件 README 的掛載點（寫法 2）
 - 新的相依有沒有同時進 README 與 CI（寫法 3、7）
 - callback 新增的紀錄欄位會不會帶出密碼（寫法 4）
 - README 新增的「無錯誤訊息」規則有沒有對應的檢查（寫法 5）

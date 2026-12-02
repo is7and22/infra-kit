@@ -15,12 +15,12 @@
 
 ## 測試
 
-在 repo 根目錄跑，指令與相依照各 README，不在這裡重寫：
+在 repo 根目錄跑。README 有寫測試的照 README，沒寫的照 CI：
 
 | 元件 | 指令出處 |
 |---|---|
 | `ansible-facts/` | `ansible-facts/README.md`「測試」（要 uvx 帶 ansible-core，系統 python3 跑不了） |
-| `otel/check/`、`otel/collector/` | `python3 -m unittest discover -s otel/check/tests`、`-s otel/collector/tests`（只用標準函式庫） |
+| `otel/check/`、`otel/collector/` | `.github/workflows/ci.yml` 的 `python-tests`（只用標準函式庫，系統 python3 可跑） |
 | `otel/collector/config.yaml` 的 `otelcol validate` | `.github/workflows/ci.yml` 的 `collector-validate`（要 Docker） |
 | `otel/nginx/` | `./otel/nginx/test/run.sh`（要 Docker） |
 | 全部 | `pre-commit run --all-files` |

@@ -49,3 +49,22 @@ authorized: 「要」（2026-12-02，使用者對 mini-16）。見協調紀錄�
 突變範圍：無
 
 ## 進度
+
+10:14 backend-tech-skill：做完。
+
+- skill 名稱：`infra-kit-expert`（`.claude/skills/infra-kit-expert/SKILL.md`）。技術棧表 12 列，每列有出處檔，查不到版本的寫「未固定」（本機 Python、PyYAML）。「寫法」7 條，每條附本 repo 實例，末段是審查清單
+- 根目錄 `CLAUDE.md`：改到哪個路徑載這份 skill、各元件的測試指令出處（指向 README 與 CI，不重寫）
+- 驗收 1、2：審查子代理逐列對照出處檔，版本都符；7 條寫法的實例都找得到，沒有一條是 pre-commit 已擋的
+- 驗收 3：在 worktree 跑 `claude -p`，問「改 `ansible-facts/` 要載哪份 skill」，它用 Skill 工具載入了 `infra-kit-expert`，並讀出 ansible-core 2.22.0
+- 驗收 4：`pre-commit run --all-files` 綠；ansible-facts 47 個測試、otel/check 13 個、otel/collector 3 個綠；`otel/nginx/test/run.sh` 綠；`otelcol validate` 綠
+- 另外看到：`otel/check` 與 `otel/collector` 底下有 4 個 `.pyc` 受版控，`.gitignore` 雖然寫了，但它們是之前就加進去的。不在本單範圍，沒動
+
+diff 審查：在 worktree 用 `claude -p` 開唯讀子代理，載了 `infra-kit-expert`（本單新增，Skill 工具載得到）。它提了 6 項，全部修了：
+1. 出處欄沒有列全所有寫到該版本的檔。改成出處欄只列代表的檔，改版本時用 `git grep` 找出全部
+2. 寫法 2 寫死了 `vendor/infra-kit`，跟 ansible-facts 的 `ansible/vendor/infra-kit` 對不上。改成照各元件 README 寫的掛載點
+3. 寫法 7「一律寫死」，但 CI 的 `pip install pre-commit` 沒有版號。在 skill 裡註明這個例外；ci.yml 不在本單範圍，沒改
+4. 有四處重述了 README。縮成指標，只留 README 沒寫的部分
+5. skill 的 description 沒寫到 `.pre-commit-config.yaml`。補上
+6. CLAUDE.md 測試段開頭說「照 README」，表裡卻直接寫了指令。otel 那列改成指向 CI 的 job
+
+技術 skill：協調要把收尾規則的「技術 skill：」行改成 `infra-kit-expert`。
