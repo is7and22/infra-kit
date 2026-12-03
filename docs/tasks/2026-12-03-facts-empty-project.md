@@ -45,3 +45,31 @@
 - 發現要改的不只這些，停下來回報 dave-ba
 
 ## 進度
+
+11:31 backend-facts-empty-project：完成，commit 4e08873
+
+改了什麼：
+- `load_project`：`inventory: []` 不報 I1，`sources` 為空。鍵沒寫、值是 null 或不是字串清單，照舊報 I1
+- `load_inventory`：沒有來源時直接回空的主機與群組，不叫 `ansible-inventory`。不帶 `-i` 時它會讀系統預設的 inventory
+- `component_field_errors`：`components: []` 不報 C1。鍵沒寫或 null 照舊報
+- `build_links`：只有 `inventory: []` 時，`links` 鍵可以不寫。有來源時沒寫照舊報 N1，`links: []` 本來就合格
+- README：I1、C1、N1 三列補上空清單的意思，並寫明鍵沒寫不算空清單
+
+逐條看規則表，全空時哪些規則會誤報：
+- 會誤報的只有 I1、C1，加上 N1 的「要有 links 清單」（`check_doc`）。三條都已改
+- 其餘規則全空時都只是空跑，不報錯也不丟例外：I2、I6、I7、G1、C2 到 C15、N2 到 N8、E1 到 E8、V1 到 V8
+- I7 照舊要求 `ansible/` 在 git repo 裡。這不是因為「沒有東西」才報，所以不改
+
+混合情況：
+- `inventory: []` 但有進表的元件：報 C4，訊息提示「inventory 少列了來源」
+- 有主機但 `components: []`：輸出空的 components，links 照常輸出
+
+驗收：
+1. 只有 `vars/project.yaml`（`inventory: []`、`components: []`，links 不寫或寫 `[]`）的假項目：結束碼 0；0 台主機、0 個群組、0 個元件、0 條連線、0 則 problems；`check_facts.py` 合格（`AdapterEmptyProjectTest`）。換回舊版轉接器時這兩條測試會紅
+2. 沒有 `inventory` 鍵報 I1，沒有 `components` 鍵報 C1，兩種都是結束碼 1；兩個鍵寫了但值是 null 也照樣報錯。CASES 另加「沒有 components 鍵」與「有主機而沒有 links 鍵」兩條
+3. ansible-facts 的 52 項測試全部通過；`pre-commit run --all-files` 通過
+
+diff 審查：唯讀子代理，載了 `infra-kit-expert`，也讀了根目錄 CLAUDE.md。必修 0。可修 1 項：進度要列規則逐條看的結果，已補在上面。不修建議 3 項：
+- I7 要求在 git repo 裡：原本就有的行為，改它等於改 I7 的語意
+- `links:` 寫 null 報 N1：跟 null 不算空清單的分法一致
+- `connection_links.py` 不必改：沒有主機時 filter 不會被呼叫
