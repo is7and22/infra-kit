@@ -197,3 +197,5 @@ diff 審查：唯讀子代理載了 `infra-kit-expert`，必修 1、可修 9。
 | request headers 處理 panic 時 span 沒有退路屬性 | 改 README：評分 panic 記在 span；其他 panic 走退路、只記 log |
 | `go build` 要連網 | 已修：README 寫明離線主機在別台編好再複製 |
 | 不修：`serve` 執行期錯誤用結束碼 2 | picker 不是檢查工具，沒有「檢查不合」這一類；README 已寫 0 與 2 |
+
+09:52 mini-16（協調）：用 lab 實測接真模型。一個生成式實例 `125.227.107.105:8443`（lab 的 HAProxy），閘道的 service backend 加 `backendTLS.hostname: ai-lab.faninsights.io`、`backendAuth.key.file`，路由加 `urlRewrite.path.prefix: /gemma/v1/chat/completions`，1.7.0 `--validate-only` 通過。lab-gemma 非串流 200、串流 16 塊 200。picker 抓 `http://…:8443/metrics` 一律 EOF（lab 是 HTTPS 且 /metrics 不對外），連續 11 次輪詢失敗後摘除，7 筆請求全走退路、全部送達。停掉 picker 回 500。首字時間直連 43 到 50 ms、經閘道 14 到 66 ms，直連每次重新做 TLS 交握，兩者不能直接比。測試容器與映像已刪。正式環境閘道直連 vLLM 的 http，不需要 TLS、key、改寫路徑這三項
