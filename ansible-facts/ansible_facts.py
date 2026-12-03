@@ -477,9 +477,10 @@ class Facts:
             self.err('L2', '%s 的最上層要是 mapping' % path)
             return False
         self.doc = doc
+        # 鍵沒寫多半是忘了，照舊報錯；寫了空清單代表還沒有部署目標（I1），寫全空的部署事實
         srcs = doc.get('inventory')
-        if not isinstance(srcs, list) or not srcs or not all(isinstance(s, str) and s for s in srcs):
-            self.err('I1', 'project.yaml 要有 inventory：相對 ansible/ 的 inventory 目錄清單，照疊的順序')
+        if not isinstance(srcs, list) or not all(isinstance(s, str) and s for s in srcs):
+            self.err('I1', 'project.yaml 要有 inventory：相對 ansible/ 的 inventory 目錄清單，照疊的順序（還沒有部署目標寫 inventory: []）')
             return False
         self.sources = [self.d / s for s in srcs]
         ok = True
@@ -490,6 +491,10 @@ class Facts:
         return ok
 
     def load_inventory(self):
+        if not self.sources:
+            # 不叫 ansible-inventory：不帶 -i 時它讀系統預設的 inventory
+            self.hosts, self.groups = {}, {}
+            return True
         try:
             self.hosts, self.groups = read_inventory(self.sources, self.d.parent)
         except LockError as e:
@@ -559,8 +564,8 @@ class Facts:
 
     # ── C1–C13 ──
     def component_field_errors(self, raw):
-        if not isinstance(raw, list) or not raw:
-            self.err('C1', 'project.yaml 要有 components 清單')
+        if not isinstance(raw, list):
+            self.err('C1', 'project.yaml 要有 components 清單（還沒有元件寫 components: []）')
             return
         ids, locks = set(), {}
         for i, c in enumerate(raw):
@@ -680,6 +685,9 @@ class Facts:
 
     def build_links(self):
         doc = self.doc
+        if 'links' not in doc and not self.sources:
+            # 還沒有部署目標（inventory: []）時 links 可以不寫；有主機時照舊由 check_doc 報 N1
+            return []
         shape = _shape_errors(doc)
         for rule, e in shape:
             self.err(rule, e)

@@ -106,7 +106,7 @@ filter_plugins = ./vendor/infra-kit/ansible-facts/filter_plugins
 
 | 代號 | 規定 | 填哪個欄位 | 違反時 |
 |---|---|---|---|
-| I1 | `project.yaml` 的 `inventory` 列出要帶的 inventory 來源，每項是相對 `ansible/` 的目錄，順序就是疊的順序 | `hosts`（順序）、`groups` | 沒有 `inventory` 鍵：轉接器停，有錯誤訊息。少列一份：引用它群組的元件與連線有錯誤訊息 |
+| I1 | `project.yaml` 的 `inventory` 列出要帶的 inventory 來源，每項是相對 `ansible/` 的目錄，順序就是疊的順序。空清單 `inventory: []` 代表還沒有部署目標：不讀 inventory，`links` 可以不寫，寫出 0 台主機的部署事實（`components: []` 一起寫時全空） | `hosts`（順序）、`groups` | 沒有 `inventory` 鍵：轉接器停，有錯誤訊息（鍵沒寫不當成空清單）。少列一份：引用它群組的元件與連線有錯誤訊息 |
 | I2 | 每份來源是一個目錄，裡面有 `hosts.yml`，YAML 格式（`all:` → `children:` → 群組 → `hosts:`）。不用 INI，不用動態 inventory plugin。轉接器輸出所有有成員的群組 | `hosts`、`groups` | 讀不到，有錯誤訊息 |
 | I3 | 主機在 `ansible_host` 寫字面的 IPv4，不寫運算式。轉接器輸出所有寫了 `ansible_host` 的主機，不只進表的：驗證結果的文字可能提到不進表的主機 | `hosts[]` | 寫運算式：schema 檢查擋下，有錯誤訊息。沒有 `ansible_host` 的主機（例：本機連線的 `localhost`）不輸出，也不算群組成員。被 `components` 或 `links` 引用的群組因此變空時有錯誤訊息；沒被引用的空群組不輸出；只少幾台時，那幾台不進表，無錯誤訊息 |
 | I4 | `hosts` 的順序照 inventory：來源照 I1 的順序，來源內照群組與主機在檔裡的順序 | `hosts` 的順序 | 不是違反，是規則。改了順序，表的列順序跟著變 |
@@ -124,7 +124,7 @@ filter_plugins = ./vendor/infra-kit/ansible-facts/filter_plugins
 
 | 代號 | 規定 | 填哪個欄位 | 違反時 |
 |---|---|---|---|
-| C1 | 欄位只有 `id`、`name`、`plan_name`、`type`、`hosts`、`version_from`、`verify`、`table`、`evidence`（E7）、`base`（C15）。`id`、`name`、`type`、`version_from` 必填，`id` 不重複 | `components[]` 的 `id`、`name`、`plan_name`、`type` | 有錯誤訊息 |
+| C1 | 欄位只有 `id`、`name`、`plan_name`、`type`、`hosts`、`version_from`、`verify`、`table`、`evidence`（E7）、`base`（C15）。`id`、`name`、`type`、`version_from` 必填，`id` 不重複。`components` 鍵必寫；空清單 `components: []` 代表還沒有元件，寫出空的 `components`，跟 `inventory: []` 一起寫時是全空的部署事實 | `components[]` 的 `id`、`name`、`plan_name`、`type` | 有錯誤訊息 |
 | C2 | `type` 是 `application`、`container`、`library`、`operating-system`、`platform`、`framework` 之一 | `components[].type` | 有錯誤訊息 |
 | C3 | `table: false` 的元件不寫 `hosts`、`verify`、`plan_name`、`evidence`，`version_from` 要是鎖定處。其他元件 `hosts`、`verify` 必填 | `components[].in_table`、`versions` | 有錯誤訊息 |
 | C4 | `hosts` 寫成 `group:<群組>`（多組用逗號接）或 `play:<playbook>`。`play:` 取那支 playbook 的 play 的 `hosts:` | `components[].instances[].host` | 寫法不認得、群組不在 inventory 或沒有主機：有錯誤訊息 |
@@ -146,7 +146,7 @@ filter_plugins = ./vendor/infra-kit/ansible-facts/filter_plugins
 
 | 代號 | 規定 | 填哪個欄位 | 違反時 |
 |---|---|---|---|
-| N1 | 欄位只有 `id`、`from`、`to`、`port`、`protocol`、`purpose`、`firewall`、`ufw_comment`、`verify`。`id`、`from`、`to`、`port`、`protocol`、`purpose` 必填，`id` 不重複，`protocol` 是 `tcp` 或 `udp` | `links[]` 的 `id`、`protocol`、`purpose` | 有錯誤訊息 |
+| N1 | 欄位只有 `id`、`from`、`to`、`port`、`protocol`、`purpose`、`firewall`、`ufw_comment`、`verify`。`id`、`from`、`to`、`port`、`protocol`、`purpose` 必填，`id` 不重複，`protocol` 是 `tcp` 或 `udp`。`links` 鍵必寫，沒有連線寫 `links: []`；只有 `inventory: []`（I1）時可以不寫 | `links[]` 的 `id`、`protocol`、`purpose` | 有錯誤訊息 |
 | N2 | `from` 是群組名或群組名清單，或 `any`（不能再列群組）。`to` 是一個群組名，或 `self`（本機服務） | `links[].from`、`to` | 群組不在 inventory 或沒有主機：有錯誤訊息 |
 | N3 | `port` 是 I6 的變數名或變數名清單；只有 `to: self` 可以寫數字 | `links[].ports`（代入後的值） | 有錯誤訊息 |
 | N4 | `firewall` 寫負責放行的 playbook（相對 `ansible/`），它或它 include 的檔要有 `ufw_writer: <它自己的檔名>`。有 `firewall` 就要有 `ufw_comment`，沒有就不寫；`to: self` 不寫 `firewall`。`ufw_comment` 裡 `{ip}`、`{host}` 代來源主機的 IP 與名稱 | `links[].firewalled` | 有錯誤訊息。`ufw_comment` 跟主機上現有規則不同時，重跑會疊出新規則，無錯誤訊息 |

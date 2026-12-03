@@ -79,6 +79,8 @@ BASE_HOSTS = '    name: 基礎套件\n    type: application\n    hosts: group:we
 CASES = [
     ('L2', '沒有 project.yaml', delete(P), 'project.yaml 不存在'),
     ('I1', '沒有 inventory', replace(P, 'inventory:\n  - inventory/shared\n  - inventory/prod\n', ''), '要有 inventory'),
+    ('C1', '沒有 components 鍵', replace(P, '\ncomponents:\n', '\ncomponents_old:\n'), '要有 components 清單'),
+    ('N1', '有主機而沒有 links 鍵', replace(P, '\nlinks:\n', '\nlinks_old:\n'), '要有 links 清單'),
     ('I2', '來源不是有 hosts.yml 的目錄', replace(P, '  - inventory/prod\n', '  - inventory/prod\n  - inventory/nope\n'), 'inventory/nope'),
     ('I6', '埠變數找不到', replace(P, 'port: web_port', 'port: nope_port'), 'nope_port'),
     ('I6', '埠變數兩份來源都定義', write('inventory/prod/group_vars/all.yml', 'store_port: "7001"\n'), '都有定義'),
@@ -235,6 +237,60 @@ class AdapterOkTest(unittest.TestCase):
         self.assertEqual(ev[0]['command'], r"docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'")
         self.assertIn('example/app:v1.2.3\tUp 2 hours', ev[0]['output'])
         self.assertEqual(ev[0]['time'], '2026-11-22T10:00:00+08:00')
+
+
+def new_project(text):
+    """mutate：換成剛開案的項目，ansible/ 底下只有 vars/project.yaml"""
+    def mutate(d):
+        for x in d.iterdir():
+            shutil.rmtree(x) if x.is_dir() else x.unlink()
+        write(P, text)(d)
+    return mutate
+
+
+EMPTY = 'inventory: []\ncomponents: []\n'
+
+
+class AdapterEmptyProjectTest(unittest.TestCase):
+    """I1、C1：還沒有部署目標的項目（inventory、components 寫空清單）寫全空的部署事實；鍵沒寫照舊報錯"""
+
+    def setUp(self):
+        self.results = Path(tempfile.mkdtemp(dir=_TMP.name))
+
+    def assert_empty_doc(self, text):
+        rc, err, doc, out = run(new_project(text), results=self.results)
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn('錯：', err)
+        self.assertEqual((doc['hosts'], doc['groups'], doc['components'], doc['links'], doc['problems']), ([], [], [], [], []))
+        self.assertNotIn('evidence', doc)
+        proc = subprocess.run([sys.executable, str(CHECK_FACTS), str(out)], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_empty_without_links(self):
+        self.assert_empty_doc(EMPTY)
+
+    def test_empty_with_empty_links(self):
+        self.assert_empty_doc(EMPTY + 'links: []\n')
+
+    def test_no_inventory_key_still_I1(self):
+        rc, err, doc, _ = run(new_project('components: []\n'), results=self.results)
+        self.assertEqual(rc, 1, err)
+        self.assertIsNone(doc)
+        self.assertIn('錯：I1 ', err)
+
+    def test_no_components_key_still_C1(self):
+        rc, err, doc, _ = run(new_project('inventory: []\n'), results=self.results)
+        self.assertEqual(rc, 1, err)
+        self.assertIsNone(doc)
+        self.assertIn('錯：C1 ', err)
+
+    def test_null_is_not_empty_list(self):
+        # `inventory:`、`components:` 沒寫值讀成 null，不當成空清單
+        for text, code in (('inventory:\ncomponents: []\n', 'I1'), ('inventory: []\ncomponents:\n', 'C1')):
+            with self.subTest(text=text):
+                rc, err, doc, _ = run(new_project(text), results=self.results)
+                self.assertEqual(rc, 1, err)
+                self.assertIn('錯：%s ' % code, err)
 
 
 class AdapterRecordProblemsTest(unittest.TestCase):
