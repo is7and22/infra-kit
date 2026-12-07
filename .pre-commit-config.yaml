@@ -1,6 +1,12 @@
 # 共用檢查。forbidden-text 預設不掃本檔（本檔含 pattern 字面）；不要寫 exclude，會蓋掉這個預設
 # 本 repo 公開：客戶主機位址、主機名、網域、金鑰一律不得進來
 repos:
+  # commit-identity 從 v0.7.0 才有；其他 hook 仍鎖 v0.2.0，升級另排
+  - repo: https://github.com/is7and22/dev-checks
+    rev: v0.7.0
+    hooks:
+      - id: commit-identity
+        args: [--email, is7and22@gmail.com]
   - repo: https://github.com/is7and22/dev-checks
     rev: v0.2.0
     hooks:

@@ -87,3 +87,6 @@ jobs:
           python-version: "3.12"
       - run: pip install pre-commit
       - run: pre-commit run --all-files
+        env:
+          # runner 沒設 git 身分，commit-identity 只在本機 commit 時有意義
+          SKIP: commit-identity
