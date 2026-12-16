@@ -52,3 +52,4 @@ authorized: 「可以.基礎架構非不得已不自己寫」（2026-12-16，使
 
 ## 進度
 - 18:20 session-window：派出 backend-ik-msg-plan
+- 18:21 backend-ik-msg-plan：README「預計收進來的」加 Message Service（投遞與排程器、先採用現成工具、等第一個項目才實作）；pre-commit 全綠；風險低，不開 diff 審查
