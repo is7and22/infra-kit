@@ -1,10 +1,12 @@
 ---
 type: ticket
-status: dispatched
+status: closed
 session: backend-ik-msg-plan
 repo: infra-kit
 maps_to: [賦能]
 dispatched_at: 2026-12-16T18:20:49
+closed_at: 2026-12-16T18:21:39
+closed_sha: cef7fc4
 ---
 # README 規劃列加 Message Service
 
@@ -53,3 +55,4 @@ authorized: 「可以.基礎架構非不得已不自己寫」（2026-12-16，使
 ## 進度
 - 18:20 session-window：派出 backend-ik-msg-plan
 - 18:21 backend-ik-msg-plan：README「預計收進來的」加 Message Service（投遞與排程器、先採用現成工具、等第一個項目才實作）；pre-commit 全綠；風險低，不開 diff 審查
+- 18:21 session-window：結案 backend-ik-msg-plan @ cef7fc4
