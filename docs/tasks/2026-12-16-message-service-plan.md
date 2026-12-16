@@ -1,3 +1,11 @@
+---
+type: ticket
+status: dispatched
+session: backend-ik-msg-plan
+repo: infra-kit
+maps_to: [賦能]
+dispatched_at: 2026-12-16T18:20:49
+---
 # README 規劃列加 Message Service
 
 主題歸：mini-16 (3)（協調 session 名稱，回報與提問用 SendMessage 傳給它）
@@ -43,3 +51,4 @@ authorized: 「可以.基礎架構非不得已不自己寫」（2026-12-16，使
 （結案時照 dev-checks ticket-format 填）
 
 ## 進度
+- 18:20 session-window：派出 backend-ik-msg-plan
