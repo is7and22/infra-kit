@@ -232,11 +232,12 @@ func (c Config) Validate() error {
 	}
 
 	sh := c.Shedding
-	if sh.WaitingThreshold != nil && *sh.WaitingThreshold < 0 {
-		add("shedding.waiting_threshold 不能是負數")
+	// 門檻 0 等於只要讀得到指標就算滿，sheddable 一律回 429，沒有錯誤訊息；要關閉就不寫
+	if sh.WaitingThreshold != nil && *sh.WaitingThreshold <= 0 {
+		add("shedding.waiting_threshold 要大於 0（不啟用就不寫）")
 	}
-	if sh.KVCacheThreshold != nil && (*sh.KVCacheThreshold < 0 || *sh.KVCacheThreshold > 1) {
-		add("shedding.kv_cache_threshold 要在 0 到 1 之間")
+	if sh.KVCacheThreshold != nil && (*sh.KVCacheThreshold <= 0 || *sh.KVCacheThreshold > 1) {
+		add("shedding.kv_cache_threshold 要大於 0、不超過 1（不啟用就不寫）")
 	}
 	if sh.RetryAfter < 1 {
 		add("shedding.retry_after 至少 1（秒）")

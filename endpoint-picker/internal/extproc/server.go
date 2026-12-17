@@ -220,6 +220,7 @@ func (s *Server) priority(hdr headerCarrier) string {
 	}
 	if s.SourceHeader != "" {
 		if src, ok := hdr[s.SourceHeader]; ok {
+			src = strings.TrimSpace(src)
 			if v, ok := s.SourcePriority[src]; ok {
 				if v = strings.ToLower(v); picker.ValidPriority(v) {
 					return v

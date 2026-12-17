@@ -66,11 +66,11 @@ CGO_ENABLED=0 go build -o endpoint-picker ./cmd/endpoint-picker
 | `session.tolerance` | `3` | 偏好實例的分數不高於最低分加這個值就用它 |
 | `gateway.*` | 見範例 | 只給 `gateway-config` 用：服務名、連接埠、閘道監聽埠、路徑前綴。`listen` 是 `0.0.0.0` 這類位址時 `gateway-config` 報錯，因為它也是閘道連 picker 的位址 |
 | `gateway.request_timeout` | 不設 | 單筆最長時間，例 `5m`。設了才寫進產出路由的 `policies.timeout.requestTimeout`。閘道只算到收到回應標頭為止，串流回應的 body 不在內，見「已知限制」 |
-| `shedding.waiting_threshold` | 不設 | 實例的排隊數 ≥ 這個值算滿。見「飽和時丟請求」 |
-| `shedding.kv_cache_threshold` | 不設 | 實例的 KV cache 用量（0 到 1）≥ 這個值算滿 |
+| `shedding.waiting_threshold` | 不設 | 實例的排隊數 ≥ 這個值算滿，要大於 0。見「飽和時丟請求」 |
+| `shedding.kv_cache_threshold` | 不設 | 實例的 KV cache 用量 ≥ 這個值算滿，大於 0、不超過 1 |
 | `shedding.retry_after` | `1` | 回 429 時 `Retry-After` 的秒數 |
 | `shedding.source_header` | 不設 | 呼叫來源標頭，例：閘道驗證後帶的金鑰名或服務名。不分大小寫 |
-| `shedding.source_priority` | 不設 | 呼叫來源標頭的值（大小寫有分）→ 優先序。有值時 `source_header` 必填 |
+| `shedding.source_priority` | 不設 | 呼叫來源標頭的值（去頭尾空白，大小寫有分）→ 優先序。有值時 `source_header` 必填 |
 
 指標名稱是 vLLM v0.34.0 的（`vllm/v1/metrics/loggers.py`）。舊名 `vllm:gpu_cache_usage_perc` 在 v0.34.0 已經沒有。讀不到預期的指標時，那次輪詢算失敗並記錯誤 log（`/metrics 沒有預期的指標：…`），不會當成 0。
 

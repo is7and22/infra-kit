@@ -202,7 +202,7 @@ func TestUnhealthyInstanceExcludedFromSaturation(t *testing.T) {
 
 // 驗收 3：所有實例都讀不到指標（狀況未知），sheddable 照轉發。
 func TestAllUnknownIsNotSaturation(t *testing.T) {
-	e := newShedEnv(t, withQueueThreshold(0)) // 門檻 0：只要讀得到指標就算滿
+	e := newShedEnv(t, withQueueThreshold(1))
 	for _, f := range e.fakes {
 		f.Set(fakevllm.Metrics{Status: 500})
 	}
@@ -211,7 +211,7 @@ func TestAllUnknownIsNotSaturation(t *testing.T) {
 	}
 	forwarded(t, e.send(t, "x-inference-priority", "sheddable"), "全部讀不到指標")
 	// 第一次輪詢之前也是未知
-	e2 := newShedEnv(t, withQueueThreshold(0))
+	e2 := newShedEnv(t, withQueueThreshold(1))
 	forwarded(t, e2.send(t, "x-inference-priority", "sheddable"), "第一次輪詢之前")
 }
 

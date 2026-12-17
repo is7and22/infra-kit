@@ -94,3 +94,11 @@ authorized: 「先寫代碼.明天透過跳板可以呼叫市府正式環境的g
 - 20:51 infra-kit-backend-ik-picker-backpressure-55：429 實測：經 agentgateway v1.7.0，`sheddable`（標頭或呼叫來源對應）得 HTTP 429、`Retry-After: 2`，四個假上游收到的請求數不變；`critical`、`standard`、標頭 critical 加來源 sheddable 都 200；`/status` 的 `shed.sheddable` 為 2、`saturated` true，`/metrics` 對應兩行。README 寫明 `requestTimeout` 只算到回應標頭
 - 20:51 infra-kit-backend-ik-picker-backpressure-55：驗收：1–5 綠（`internal/extproc/shed_test.go`，另加端到端經閘道驗 1、4）；各改錯一次確認會紅（任一台滿、未知當飽和、丟 critical、來源優先於標頭、沒接上）；5 既有測試斷言未改（`server_test.go` 只替假 picker 補 `Admit` 方法）；6 未過：閘道限制（見上）；7 `go vet`、`go test ./...`、`test/e2e/run.sh`、`pre-commit run --all-files` 綠
 - 20:51 infra-kit-backend-ik-picker-backpressure-55：暫定：`shedding.retry_after` 預設 1 秒（不是門檻，單子只說可設；給最短值，呼叫端最早重試）；暫定：單筆最長時間只產 `requestTimeout`，不另加 `responseIdleTimeout`（單子沒要，加了會截斷慢串流）
+- 20:55 infra-kit-backend-ik-picker-backpressure-55：diff 審查完成並修正，見下；單元、端到端、pre-commit 再跑一輪綠
+
+### diff 審查
+
+唯讀子代理載 `infra-kit-expert`（Skill 工具載到），讀單子、根目錄 CLAUDE.md、README，跑 `go vet`、`go test`。必修 0。
+- 已修：門檻寫 0 會讓 sheddable 一律回 429 且沒有錯誤訊息 → `Validate` 要求兩個門檻大於 0，config 測試加兩條會紅的案例；`requestTimeout` 只驗過單一單位 → 端到端改 `1m30s`，`--validate-only` 驗到複合單位；呼叫來源值補去頭尾空白，README 同步
+- 不修：`Admit` 與 `Pick` 分兩次拿鎖（飽和本來就用上一輪指標，README 已寫落後一個間隔）；斷線只記錄不斷言（步 4 已裁定）；`/status` 對不能用的實例仍顯示舊值的 `full`（只影響顯示，不進判斷）
+- 範圍外，交協調：本單與 `2026-12-17-exec-hosts.md` 的 `authorized:` 行、`2026-11-24-otel-v0.1.md`、`2026-11-30-component-base.md` 有客戶名詞，都是本單之前已在 main 上的內容

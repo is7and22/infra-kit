@@ -60,6 +60,8 @@ func TestValidation(t *testing.T) {
 		"閘道連接埠超出範圍":       minimal + "gateway: {bind_port: 70000}\n",
 		"服務連接埠是 0":        minimal + "gateway: {service_port: 0}\n",
 		"排隊門檻是負數":         minimal + "shedding: {waiting_threshold: -1}\n",
+		"排隊門檻是 0":         minimal + "shedding: {waiting_threshold: 0}\n",
+		"KV 門檻是 0":        minimal + "shedding: {kv_cache_threshold: 0}\n",
 		"KV 門檻超過 1":       minimal + "shedding: {kv_cache_threshold: 95}\n",
 		"Retry-After 是 0": minimal + "shedding: {retry_after: 0}\n",
 		"對應表沒有標頭名":        minimal + "shedding: {source_priority: {batch: sheddable}}\n",
@@ -73,7 +75,7 @@ func TestValidation(t *testing.T) {
 	}
 }
 
-// 門檻沒寫就不判斷飽和；寫了 0 也算有設（不能和沒寫混為一談）。
+// 門檻沒寫就不判斷飽和；寫了就啟用。
 func TestSheddingDefaultsOffAndZeroIsSet(t *testing.T) {
 	c, err := Parse([]byte(minimal))
 	if err != nil {
@@ -82,11 +84,11 @@ func TestSheddingDefaultsOffAndZeroIsSet(t *testing.T) {
 	if c.Shedding.Enabled() || c.Shedding.RetryAfter != 1 || c.Gateway.RequestTimeout != 0 {
 		t.Fatalf("預設應關閉、Retry-After 1、不設逾時：%+v %+v", c.Shedding, c.Gateway)
 	}
-	c, err = Parse([]byte(minimal + "shedding: {waiting_threshold: 0, source_header: x-caller, source_priority: {batch: Sheddable}}\ngateway: {request_timeout: 10m}\n"))
+	c, err = Parse([]byte(minimal + "shedding: {waiting_threshold: 1, source_header: x-caller, source_priority: {batch: Sheddable}}\ngateway: {request_timeout: 10m}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.Shedding.Enabled() || *c.Shedding.WaitingThreshold != 0 || c.Shedding.KVCacheThreshold != nil ||
+	if !c.Shedding.Enabled() || *c.Shedding.WaitingThreshold != 1 || c.Shedding.KVCacheThreshold != nil ||
 		c.Gateway.RequestTimeout != 10*time.Minute {
 		t.Fatalf("shedding %+v，gateway %+v", c.Shedding, c.Gateway)
 	}
