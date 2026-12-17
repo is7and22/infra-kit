@@ -1,10 +1,12 @@
 ---
 type: ticket
-status: dispatched
+status: closed
 session: backend-ik-exec-hosts
 repo: infra-kit
 maps_to: [賦能]
 dispatched_at: 2026-12-17T20:42:46
+closed_at: 2026-12-17T21:06:18
+closed_sha: a2eaeca
 ---
 # 執行宿主的部署範本：Aegra（跑 LangGraph 圖）與 Celery worker（跑背景工作）
 
@@ -106,3 +108,4 @@ authorized: 「先寫代碼.明天透過跳板可以呼叫〔客戶〕正式環�
 
 審查另提：main 上 `otel/python/README.md` 有某個項目的真名（不在本單範圍），交協調判斷
 - 21:04 backend-ik-exec-hosts：完成。驗收 1–5 綠（aegra run.sh、celery run.sh、preflight 21 條、pre-commit）；下一層讀取：SDK 讀 Aegra 由 test/sdk_run.py 驗，agent-kit submit port 不在本 repo，以 apply_async 代表；併 main
+- 21:06 session-window：結案 backend-ik-exec-hosts @ a2eaeca
