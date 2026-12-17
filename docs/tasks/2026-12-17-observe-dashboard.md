@@ -1,9 +1,10 @@
 ---
 type: ticket
-status: open
+status: dispatched
 session: backend-ik-observe-dashboard
 repo: infra-kit
 maps_to: [賦能]
+dispatched_at: 2026-12-17T18:21:14
 ---
 # 通用觀測儀表板範本：不改程式的基本盤
 
@@ -72,3 +73,4 @@ authorized: 「可以」（2026-12-17，使用者對協調 mini-16 (3)；回「�
 （結案時照 dev-checks ticket-format 填）
 
 ## 進度
+- 18:21 session-window：派出 backend-ik-observe-dashboard
