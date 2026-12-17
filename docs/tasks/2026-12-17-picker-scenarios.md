@@ -110,3 +110,4 @@ picker、agent-kit 的超載與時限，現在只有單元測試和假上游。�
 - 暫定：picker 映像沿用 `test/e2e/Dockerfile`（理由：同樣兩個執行檔，不另維護一份）
 - diff 審查：低風險單，第四章只要求中、高級，未開子代理
 - 對外 README 跑 zh-deslop：破折號 0、長句 0、贅語 0，不用改
+- 21:24 backend-ik-picker-scenarios：協調決定，endpoint-picker README「已知限制」的退路一條照實測改寫（兩個實例都停時閘道不回 503，掛到呼叫端時限），指向一個實例掛掉情境；picker 行為不改
