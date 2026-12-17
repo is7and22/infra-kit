@@ -9,6 +9,15 @@ gateway:                       # gateway-config 子命令產出閘道設定用
   service_port: 8000
   bind_port: 8080
   path_prefix: /v1/chat/completions
+  # request_timeout: 5m         # 單筆最長時間；只算到收到回應標頭，見 README「已知限制」
+
+# 飽和時丟 sheddable 請求（README「飽和時丟請求」）。門檻沒設就不啟用；數字依加壓數據訂。
+# shedding:
+#   waiting_threshold: <排隊數>
+#   kv_cache_threshold: <0 到 1>
+#   retry_after: 1
+#   source_header: x-api-key-name
+#   source_priority: {<呼叫來源>: sheddable}
 
 # 每台主機兩張卡：GPU 0 只跑生成式；GPU 1 跑生成式與三個小模型。
 # 同卡關係由 host 加 gpu 相同推出。kind 是 generative 或 small。

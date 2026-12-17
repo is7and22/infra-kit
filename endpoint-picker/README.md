@@ -65,6 +65,12 @@ CGO_ENABLED=0 go build -o endpoint-picker ./cmd/endpoint-picker
 | `session.header` | `x-session-id` | 會話標頭，不分大小寫 |
 | `session.tolerance` | `3` | 偏好實例的分數不高於最低分加這個值就用它 |
 | `gateway.*` | 見範例 | 只給 `gateway-config` 用：服務名、連接埠、閘道監聽埠、路徑前綴。`listen` 是 `0.0.0.0` 這類位址時 `gateway-config` 報錯，因為它也是閘道連 picker 的位址 |
+| `gateway.request_timeout` | 不設 | 單筆最長時間，例 `5m`。設了才寫進產出路由的 `policies.timeout.requestTimeout`。閘道只算到收到回應標頭為止，串流回應的 body 不在內，見「已知限制」 |
+| `shedding.waiting_threshold` | 不設 | 實例的排隊數 ≥ 這個值算滿。見「飽和時丟請求」 |
+| `shedding.kv_cache_threshold` | 不設 | 實例的 KV cache 用量（0 到 1）≥ 這個值算滿 |
+| `shedding.retry_after` | `1` | 回 429 時 `Retry-After` 的秒數 |
+| `shedding.source_header` | 不設 | 呼叫來源標頭，例：閘道驗證後帶的金鑰名或服務名。不分大小寫 |
+| `shedding.source_priority` | 不設 | 呼叫來源標頭的值（大小寫有分）→ 優先序。有值時 `source_header` 必填 |
 
 指標名稱是 vLLM v0.34.0 的（`vllm/v1/metrics/loggers.py`）。舊名 `vllm:gpu_cache_usage_perc` 在 v0.34.0 已經沒有。讀不到預期的指標時，那次輪詢算失敗並記錯誤 log（`/metrics 沒有預期的指標：…`），不會當成 0。
 
@@ -94,6 +100,23 @@ CGO_ENABLED=0 go build -o endpoint-picker ./cmd/endpoint-picker
 | 分數算出 NaN 或無限大 | `invalid_score` |
 
 每條 ext_proc stream 各自 recover panic，一條出錯不影響其他請求。評分以外的 request headers 處理 panic 時同樣走退路，但這時 span 已結束，原因只記在 log（`處理 request headers 時 panic，走退路`）。輪詢的 panic 也會 recover，算那一輪失敗。
+
+### 飽和時丟請求（預設關閉）
+
+`shedding.waiting_threshold` 與 `shedding.kv_cache_threshold` 都沒設時不判斷飽和，行為與沒有這個功能時相同。門檻不給預設數字，由部署依加壓數據訂。
+
+優先序標頭 `x-inference-priority`，值 `critical`、`standard`、`sheddable`，大小寫不分。這是跨 repo 的約定，名稱與值不能改。一筆請求的優先序這樣決定：
+
+1. 帶了 `x-inference-priority` 且值認得，用它
+2. 否則查 `shedding.source_priority`：用 `shedding.source_header` 的值對到一級
+3. 都沒有，算 `standard`
+
+飽和的定義：能評分的生成式實例（健康且指標沒過期，同「評分」）**全部**都滿才算飽和。一個實例滿，是指排隊數 ≥ `waiting_threshold` 或 KV cache 用量 ≥ `kv_cache_threshold`（有設的才看）。
+
+- 只有一部分實例滿：不算飽和，照評分選閒的
+- 讀不到指標的實例不算進「全部」。一個能評分的實例都沒有時（全部摘除、第一次輪詢之前、走退路）算「未知」，照收，不丟
+- 飽和時只丟 `sheddable`：picker 回 ext_proc 的 ImmediateResponse，閘道直接回呼叫端 HTTP 429，帶 `Retry-After` 與 JSON 錯誤 body，不轉發到 vLLM。`critical`、`standard` 照評分轉發
+- 判斷時 panic 一律照收
 
 ## agentgateway 那一側
 
@@ -153,7 +176,8 @@ binds:
 |---|---|
 | `GET /healthz` | 行程活著就 200（給存活檢查） |
 | `GET /readyz` | gRPC 已在聽且第一輪輪詢做完才 200（給就緒檢查）。沒有健康實例也算就緒，因為會走退路 |
-| `GET /status` | JSON：每個實例的健康、連續失敗次數、指標、送出筆數、分數、最後錯誤 |
+| `GET /status` | JSON：每個實例的健康、連續失敗次數、指標、送出筆數、分數、是否達到門檻（`full`）、最後錯誤；整體的 `shedding_enabled`、`saturated`（目前是否飽和）、`shed`（各優先序被丟幾筆，行程啟動後累計） |
+| `GET /metrics` | Prometheus 文字格式：`endpoint_picker_saturated`（0 或 1）、`endpoint_picker_shed_total{priority="…"}` |
 
 log 是 JSON，寫 stderr。實例摘除、恢復、每次輪詢失敗、走退路都有一行。
 
@@ -166,6 +190,7 @@ OTel：每次決策一個 span `endpoint_picker.pick`，從請求的 `traceparen
 | `endpoint_picker.session` | 請求有沒有帶會話標頭 |
 | `endpoint_picker.sticky` | 選中的是不是會話的偏好實例 |
 | `endpoint_picker.fallback`、`endpoint_picker.fallback_reason` | 有沒有走退路、原因 |
+| `endpoint_picker.priority`、`endpoint_picker.saturated`、`endpoint_picker.shed` | 這筆的優先序、判斷當下是否飽和、有沒有回 429 |
 
 ## 測試
 
@@ -179,9 +204,9 @@ cd endpoint-picker && go vet ./... && go test ./...   # 單元測試，只要 Go
 | 測試 | 守什麼 |
 |---|---|
 | `internal/picker` | 評分、鄰居、送出筆數、會話黏著、一致性雜湊、健康摘除與恢復、讀不到指標、退路三種情況 |
-| `internal/extproc` | 目的地標頭、body 逐塊原樣回送、trailers 回覆、span 屬性與 trace 接續、panic 時走退路 |
+| `internal/extproc` | 目的地標頭、body 逐塊原樣回送、trailers 回覆、span 屬性與 trace 接續、panic 時走退路；飽和判斷用真的 picker 跑：全部滿才丟、只丟 `sheddable`、讀不到指標不判飽和、標頭優先於呼叫來源對應、沒設門檻不丟 |
 | `internal/config`、`internal/metrics`、`internal/gwconfig` | 未知欄位報錯、範例設定可載入、指標加總與缺指標報錯、產出的閘道設定 |
-| `test/e2e/run.sh` | agentgateway v1.7.0 + picker + 4 個假 vLLM（兩個同 IP 不同連接埠）：產出的閘道設定通過 `--validate-only`；請求送到 picker 選的實例；串流逐塊與直連一致；全部 `/metrics` 回 500 時走退路；停掉 picker 回 500、重啟後恢復 |
+| `test/e2e/run.sh` | agentgateway v1.7.0 + picker + 4 個假 vLLM（兩個同 IP 不同連接埠）：產出的閘道設定通過 `--validate-only`；請求送到 picker 選的實例；串流逐塊與直連一致；全部 `/metrics` 回 500 時走退路；飽和時 `sheddable` 經閘道得 429 與 `Retry-After`、上游沒收到，`critical`、`standard` 照轉發，`/status`、`/metrics` 的丟棄計數；量呼叫端斷線後上游多久關閉（只記錄）；停掉 picker 回 500、重啟後恢復 |
 
 ## 已知限制
 
@@ -189,7 +214,9 @@ cd endpoint-picker && go vet ./... && go test ./...   # 單元測試，只要 Go
 
 - picker 行程停掉（OOM、重啟、被殺）時，該閘道的 `/v1/chat/completions` 回 500：agentgateway v1.7.0 standalone 的 `inferenceRouting` 沒有 failOpen 設定（`failureMode` 欄位載入時被擋），程式寫死 fail-closed。實測 picker 停掉後請求約 2 ms 回 500，不等逾時。重新啟動到 `/readyz` 就緒約 60 到 100 ms（從 `docker start` 起算，不含行程管理器發現與重啟的時間）。自動重啟由部署端負責
 - picker 在資料路徑上：agentgateway 把請求與回應的 body 固定用 `FULL_DUPLEX_STREAMED` 送給 picker，picker 逐塊回送，閘道才往下送。實測首字延遲中位數（各 20 筆），直連 1.1 到 1.2 ms、經閘道與 picker 3.7 到 4.0 ms，差 2.6 到 2.8 ms（跑三次）
-- 用戶端中途斷線時，vLLM 會繼續生成到結束：掛了 picker 的路由，閘道在用戶端斷線後仍把上游讀到結束（實測用戶端 1.2 秒斷線，上游照樣送完 3 秒的 6 塊）。同一個閘道不掛 picker 的路由，上游約 1 秒就收到斷線。這是 agentgateway 的行為，picker 這側改不了
+- 用戶端中途斷線時，vLLM 會繼續生成到結束：掛了 picker 的路由，閘道在用戶端斷線後仍把上游讀到結束（實測用戶端 1.2 秒斷線，上游照樣送完 3 秒的 6 塊）。同一個閘道不掛 picker 的路由，上游約 1 秒就收到斷線。這是 agentgateway 的行為，picker 這側改不了。2026-12-17 用 `test/e2e/run.sh` 的斷線量測再量一次：用戶端 0.3 秒斷線，上游照樣送完約 5 秒的 100 塊。原因是回應 body 要逐塊經過 picker（picker 本身不需要回應 body，只是原樣回送）：v1.7.0 的 `inferenceRouting` 把回應 body 寫死成 `FULL_DUPLEX_STREAMED`，設定檔沒有欄位能改；picker 在回應裡帶 `mode_override` 把回應 body 設成 NONE 也被閘道忽略（log：`received mode_override after full-duplex request body streaming started; ignoring`，且該模式的 `allow_mode_override` 寫死為關）。要解只能改 agentgateway
+- `gateway.request_timeout` 管不到串流生成的長度：agentgateway v1.7.0 的 `requestTimeout` 算到收到回應標頭為止，vLLM 開始串流後就不再計時。不串流的請求要等生成完才回標頭，才會被它截斷
+- 飽和判斷用的是上一次輪詢的指標，最多落後一個輪詢間隔。尖峰剛開始的那一秒內可能還沒開始丟，尖峰剛過的那一秒內可能還在丟
 - 小模型的指標讀不到時，它算不健康、不計入鄰居負載，共用卡上的生成式實例看起來比實際閒。沒有額外警示，只有每秒一行 `輪詢失敗` 的 log；`/status` 裡該小模型的 `healthy` 是 `false`、`last_error` 寫原因。pooling 模型（向量、重排）會不會輸出 `vllm:num_requests_running` 與 `vllm:num_requests_waiting` 還沒在實機確認，部署後先看 `/status`
 - 退路不看負載：第一次輪詢成功之前（起動後約一個輪詢間隔內）、全部實例摘除時，請求在所有生成式實例間輪流送，包括已經掛掉的實例，送到掛掉的實例時閘道回 503
 - 實例位址的兩份清單（picker 設定、閘道的 `workloads`）要一起部署。只改了 picker 設定、沒重新產出閘道設定時，新位址的請求閘道回 503；這時 picker 這側看不到錯誤，只有閘道的 log 有 `no backends available`
