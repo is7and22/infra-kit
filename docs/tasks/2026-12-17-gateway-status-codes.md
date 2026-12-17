@@ -1,9 +1,10 @@
 ---
 type: ticket
-status: open
+status: dispatched
 session: backend-ik-status-codes
 repo: infra-kit
 maps_to: [賦能]
+dispatched_at: 2026-12-17T21:38:51
 ---
 # 推論閘道的回應碼：每個碼的意義與呼叫端怎麼處理，集中成一張表
 
@@ -61,3 +62,4 @@ authorized: 「文件裏面要說明每個狀態代碼的意義和說理」（20
 （結案時照 dev-checks ticket-format 填）
 
 ## 進度
+- 21:38 session-window：派出 backend-ik-status-codes
