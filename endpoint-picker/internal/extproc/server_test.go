@@ -41,6 +41,10 @@ func (f *fakePicker) Pick(session string) picker.Decision {
 	}
 }
 
+func (f *fakePicker) Admit(priority string) picker.Admission {
+	return picker.Admission{Priority: priority}
+}
+
 func (f *fakePicker) Fallback(session, reason string) picker.Decision {
 	return picker.Decision{Endpoint: "192.0.2.13:8000", Fallback: true, FallbackReason: reason}
 }

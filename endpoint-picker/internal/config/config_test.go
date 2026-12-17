@@ -49,21 +49,46 @@ func TestUnknownFieldRejected(t *testing.T) {
 
 func TestValidation(t *testing.T) {
 	cases := map[string]string{
-		"主機名":       "instances:\n  - {address: gpu-a.example.org:8000, kind: generative, host: a, gpu: 0}\n",
-		"重複位址":      minimal + "  - {address: 192.0.2.11:8000, kind: small, host: gpu-a, gpu: 0}\n",
-		"沒有生成式":     "instances:\n  - {address: 192.0.2.11:8002, kind: small, host: a, gpu: 1}\n",
-		"類別拼錯":      "instances:\n  - {address: 192.0.2.11:8000, kind: chat, host: a, gpu: 0}\n",
-		"逾時超過間隔":    minimal + "poll: {interval: 1s, timeout: 2s}\n",
-		"負的權重":      minimal + "scoring: {waiting_weight: -1}\n",
-		"門檻超過 1":    minimal + "scoring: {kv_cache_threshold: 90}\n",
-		"指標名稱是空的":   minimal + "metrics: {running: \"\"}\n",
-		"閘道連接埠超出範圍": minimal + "gateway: {bind_port: 70000}\n",
-		"服務連接埠是 0":  minimal + "gateway: {service_port: 0}\n",
+		"主機名":             "instances:\n  - {address: gpu-a.example.org:8000, kind: generative, host: a, gpu: 0}\n",
+		"重複位址":            minimal + "  - {address: 192.0.2.11:8000, kind: small, host: gpu-a, gpu: 0}\n",
+		"沒有生成式":           "instances:\n  - {address: 192.0.2.11:8002, kind: small, host: a, gpu: 1}\n",
+		"類別拼錯":            "instances:\n  - {address: 192.0.2.11:8000, kind: chat, host: a, gpu: 0}\n",
+		"逾時超過間隔":          minimal + "poll: {interval: 1s, timeout: 2s}\n",
+		"負的權重":            minimal + "scoring: {waiting_weight: -1}\n",
+		"門檻超過 1":          minimal + "scoring: {kv_cache_threshold: 90}\n",
+		"指標名稱是空的":         minimal + "metrics: {running: \"\"}\n",
+		"閘道連接埠超出範圍":       minimal + "gateway: {bind_port: 70000}\n",
+		"服務連接埠是 0":        minimal + "gateway: {service_port: 0}\n",
+		"排隊門檻是負數":         minimal + "shedding: {waiting_threshold: -1}\n",
+		"KV 門檻超過 1":       minimal + "shedding: {kv_cache_threshold: 95}\n",
+		"Retry-After 是 0": minimal + "shedding: {retry_after: 0}\n",
+		"對應表沒有標頭名":        minimal + "shedding: {source_priority: {batch: sheddable}}\n",
+		"對應的優先序拼錯":        minimal + "shedding: {source_header: x-caller, source_priority: {batch: low}}\n",
+		"逾時是負的":           minimal + "gateway: {request_timeout: -1s}\n",
 	}
 	for name, y := range cases {
 		if _, err := Parse([]byte(y)); err == nil {
 			t.Errorf("%s：預期報錯", name)
 		}
+	}
+}
+
+// 門檻沒寫就不判斷飽和；寫了 0 也算有設（不能和沒寫混為一談）。
+func TestSheddingDefaultsOffAndZeroIsSet(t *testing.T) {
+	c, err := Parse([]byte(minimal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Shedding.Enabled() || c.Shedding.RetryAfter != 1 || c.Gateway.RequestTimeout != 0 {
+		t.Fatalf("預設應關閉、Retry-After 1、不設逾時：%+v %+v", c.Shedding, c.Gateway)
+	}
+	c, err = Parse([]byte(minimal + "shedding: {waiting_threshold: 0, source_header: x-caller, source_priority: {batch: Sheddable}}\ngateway: {request_timeout: 10m}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Shedding.Enabled() || *c.Shedding.WaitingThreshold != 0 || c.Shedding.KVCacheThreshold != nil ||
+		c.Gateway.RequestTimeout != 10*time.Minute {
+		t.Fatalf("shedding %+v，gateway %+v", c.Shedding, c.Gateway)
 	}
 }
 

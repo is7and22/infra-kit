@@ -81,3 +81,12 @@ authorized: 「先寫代碼.明天透過跳板可以呼叫市府正式環境的g
 
 ## 進度
 - 20:42 session-window：派出 backend-ik-picker-backpressure
+- 20:48 infra-kit-backend-ik-picker-backpressure-55：步 0 盤點完成，見下「步 0」；步 4 斷線取消量到不會傳，停這一項回報協調，其餘照做
+
+### 步 0
+
+- 指標：picker 每秒輪詢每個實例，讀 `vllm:num_requests_running`、`vllm:num_requests_waiting`、`vllm:kv_cache_usage_perc`（`internal/picker/picker.go` 的 `Poll`／`fetch`）。排隊數與 KV cache 用量都能直接拿來判斷飽和；執行中數受 vLLM 的 batch 上限影響，不拿來判斷
+- ImmediateResponse：agentgateway v1.7.0 在 request headers 階段收到 ext_proc 的 ImmediateResponse 時直接回應呼叫端（原始碼 `http/ext_proc.rs` 的 `to_immediate_response` → `proxy/httpproxy.rs` 的 `apply_inference_routing` 以 `DirectResponse` 結束），狀態碼與標頭照帶。端到端實測：429 與 `Retry-After` 送到呼叫端，假上游沒收到請求
+- 斷線：用假上游量。掛 picker 的路由，呼叫端讀到第一塊後 0.3 秒斷線，假上游仍把 100 塊（約 5 秒）送完，斷線後 4.8 秒才結束，期間沒看到連線關閉。agentgateway 不會把呼叫端斷線傳到上游，與 README「已知限制」原有紀錄一致。依單子步 4 停下，不寫守它的測試；端到端保留一條只記錄、不斷言的量測
+- 單筆最長時間：路由層 `policies.timeout.requestTimeout`（Go duration 格式可讀）。它只算到收到回應標頭為止，串流回應的 body 不在內（另有 `responseIdleTimeout` 管塊與塊的間隔）。`gateway-config` 由 picker 設定 `gateway.request_timeout` 產出
+- 寫入端：派送決策是 `extproc.Server.handleRequestHeaders` 呼叫 `picker.Picker.Admit`（判斷飽和、記丟棄數）再 `Pick`；路由逾時欄位由 `gwconfig.Generate` 寫

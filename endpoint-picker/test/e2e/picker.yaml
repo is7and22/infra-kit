@@ -4,6 +4,12 @@ listen: 127.0.0.1:9002
 status_listen: 0.0.0.0:9003
 gateway:
   bind_port: 8080
+  request_timeout: 30s
+shedding:
+  waiting_threshold: 5
+  retry_after: 2
+  source_header: x-caller
+  source_priority: {batch-job: sheddable}
 instances:
   - {address: 192.0.2.11:8000, kind: generative, host: e2e-a, gpu: 0}
   - {address: 192.0.2.11:8001, kind: generative, host: e2e-a, gpu: 1}  # 同 IP 不同連接埠

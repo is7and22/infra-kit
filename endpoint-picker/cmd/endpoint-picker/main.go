@@ -14,6 +14,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -85,6 +86,22 @@ func gatewayConfig(args []string) error {
 	return err
 }
 
+// writeMetrics 輸出 Prometheus 文字格式的飽和與丟棄計數。
+func writeMetrics(w io.Writer, p *picker.Picker) {
+	sat := 0
+	if p.Saturated() {
+		sat = 1
+	}
+	fmt.Fprintf(w, "# HELP endpoint_picker_saturated 1 when every usable generative instance is at a shedding threshold.\n")
+	fmt.Fprintf(w, "# TYPE endpoint_picker_saturated gauge\nendpoint_picker_saturated %d\n", sat)
+	fmt.Fprintf(w, "# HELP endpoint_picker_shed_total Requests answered with 429 instead of being forwarded, by priority.\n")
+	fmt.Fprintf(w, "# TYPE endpoint_picker_shed_total counter\n")
+	counts := p.ShedCounts()
+	for _, pr := range config.Priorities {
+		fmt.Fprintf(w, "endpoint_picker_shed_total{priority=%q} %d\n", pr, counts[pr])
+	}
+}
+
 func serve(args []string) error {
 	cfg, err := loadConfig("serve", args)
 	if err != nil {
@@ -116,10 +133,13 @@ func serve(args []string) error {
 
 	gs := grpc.NewServer()
 	extProcPb.RegisterExternalProcessorServer(gs, &extproc.Server{
-		Picker:        p,
-		SessionHeader: strings.ToLower(cfg.Session.Header),
-		Tracer:        tracer,
-		Log:           log,
+		Picker:         p,
+		SessionHeader:  strings.ToLower(cfg.Session.Header),
+		SourceHeader:   strings.ToLower(cfg.Shedding.SourceHeader),
+		SourcePriority: cfg.Shedding.SourcePriority,
+		RetryAfter:     cfg.Shedding.RetryAfter,
+		Tracer:         tracer,
+		Log:            log,
 	})
 
 	// 就緒：gRPC 已在聽，且第一輪輪詢做完。沒有健康實例也算就緒（Pick 會走退路），
@@ -143,7 +163,14 @@ func serve(args []string) error {
 			"any_scored":       p.AnyUsable(),
 			"instances":        p.Status(),
 			"tracing_exported": tracing,
+			"shedding_enabled": cfg.Shedding.Enabled(),
+			"saturated":        p.Saturated(),
+			"shed":             p.ShedCounts(),
 		})
+	})
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		writeMetrics(w, p)
 	})
 	hs := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 

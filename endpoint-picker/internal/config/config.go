@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -82,7 +83,39 @@ type Gateway struct {
 	ServicePort int    `yaml:"service_port"`
 	BindPort    int    `yaml:"bind_port"`
 	PathPrefix  string `yaml:"path_prefix"`
+	// RequestTimeout 寫進路由的 timeout.requestTimeout；0 是不寫（閘道不設上限）。
+	RequestTimeout time.Duration `yaml:"request_timeout"`
 }
+
+// 優先序。請求標頭 x-inference-priority 帶的值，大小寫不分。
+const (
+	Critical  = "critical"
+	Standard  = "standard"
+	Sheddable = "sheddable"
+)
+
+// Priorities 照固定順序列出三級，給 /status 與指標用。
+var Priorities = []string{Critical, Standard, Sheddable}
+
+// ValidPriority 回傳 v（已轉小寫）是不是三級之一。
+func ValidPriority(v string) bool { return v == Critical || v == Standard || v == Sheddable }
+
+// Shedding 是飽和時丟請求的設定。兩個門檻都沒設時不判斷飽和，行為與沒有這段相同。
+type Shedding struct {
+	// WaitingThreshold：實例的排隊數 ≥ 這個值算滿。nil 是不看排隊數。
+	WaitingThreshold *float64 `yaml:"waiting_threshold"`
+	// KVCacheThreshold：實例的 KV cache 用量（0 到 1）≥ 這個值算滿。nil 是不看 KV cache。
+	KVCacheThreshold *float64 `yaml:"kv_cache_threshold"`
+	// RetryAfter：回 429 時 Retry-After 的秒數。
+	RetryAfter int `yaml:"retry_after"`
+	// SourceHeader：請求沒帶優先序標頭時，用這個標頭的值查 SourcePriority。空字串是不查。
+	SourceHeader string `yaml:"source_header"`
+	// SourcePriority：SourceHeader 的值（大小寫有分）→ 優先序。
+	SourcePriority map[string]string `yaml:"source_priority"`
+}
+
+// Enabled 回傳有沒有設任何門檻。
+func (s Shedding) Enabled() bool { return s.WaitingThreshold != nil || s.KVCacheThreshold != nil }
 
 // Config 是整份設定。
 type Config struct {
@@ -93,6 +126,7 @@ type Config struct {
 	Scoring      Scoring    `yaml:"scoring"`
 	Session      Session    `yaml:"session"`
 	Gateway      Gateway    `yaml:"gateway"`
+	Shedding     Shedding   `yaml:"shedding"`
 	Instances    []Instance `yaml:"instances"`
 }
 
@@ -131,6 +165,8 @@ func Default() Config {
 			BindPort:    8080,
 			PathPrefix:  "/v1/chat/completions",
 		},
+		// 門檻不給預設值：要由部署依加壓數據訂。
+		Shedding: Shedding{RetryAfter: 1},
 	}
 }
 
@@ -193,6 +229,29 @@ func (c Config) Validate() error {
 	}
 	if c.Session.Tolerance < 0 {
 		add("session.tolerance 不能是負數")
+	}
+
+	sh := c.Shedding
+	if sh.WaitingThreshold != nil && *sh.WaitingThreshold < 0 {
+		add("shedding.waiting_threshold 不能是負數")
+	}
+	if sh.KVCacheThreshold != nil && (*sh.KVCacheThreshold < 0 || *sh.KVCacheThreshold > 1) {
+		add("shedding.kv_cache_threshold 要在 0 到 1 之間")
+	}
+	if sh.RetryAfter < 1 {
+		add("shedding.retry_after 至少 1（秒）")
+	}
+	if len(sh.SourcePriority) > 0 && sh.SourceHeader == "" {
+		// 沒有標頭名，對應表永遠查不到，請求全算 standard，沒有錯誤訊息
+		add("shedding.source_priority 有值時 shedding.source_header 不能是空的")
+	}
+	for k, v := range sh.SourcePriority {
+		if !ValidPriority(strings.ToLower(v)) {
+			add("shedding.source_priority[%q] %q 只能是 critical、standard 或 sheddable", k, v)
+		}
+	}
+	if c.Gateway.RequestTimeout < 0 {
+		add("gateway.request_timeout 不能是負數")
 	}
 
 	seen := map[string]bool{}

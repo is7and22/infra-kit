@@ -25,6 +25,7 @@ limitations under the License.
 //   - 拿掉 conformance 測試用的標頭與 subset filter
 //   - response headers 回空的 HeadersResponse（不回送原標頭）；trailers 也回覆
 //   - 每次決策寫一筆 OTel span；每條 stream 各自 recover panic
+//   - 依 x-inference-priority 與整組實例是否飽和，飽和時對 sheddable 回 ImmediateResponse 429
 
 package extproc
 
@@ -38,6 +39,7 @@ import (
 
 	configPb "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extProcPb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	typePb "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
@@ -55,12 +57,15 @@ const (
 	destinationEndpointNamespace = "envoy.lb"
 	// bodyByteLimit 是回送 body 時一塊的上限（沿用上游）。
 	bodyByteLimit = 62000
+	// PriorityHeader 是優先序標頭（跨 repo 約定，不可改名）。
+	PriorityHeader = "x-inference-priority"
 )
 
 // Picker 是 Server 需要的選擇器。
 type Picker interface {
 	Pick(session string) picker.Decision
 	Fallback(session, reason string) picker.Decision
+	Admit(priority string) picker.Admission
 }
 
 // Server 實作 Envoy ExternalProcessor。
@@ -68,8 +73,13 @@ type Server struct {
 	extProcPb.UnimplementedExternalProcessorServer
 	Picker        Picker
 	SessionHeader string // 小寫
-	Tracer        trace.Tracer
-	Log           *slog.Logger
+	// SourceHeader（小寫）與 SourcePriority：請求沒帶或帶了不認得的優先序時，
+	// 用 SourceHeader 的值查優先序。SourceHeader 空字串是不查。
+	SourceHeader   string
+	SourcePriority map[string]string
+	RetryAfter     int // 回 429 時 Retry-After 的秒數
+	Tracer         trace.Tracer
+	Log            *slog.Logger
 }
 
 // Process 處理一筆請求的整條 ext_proc stream。
@@ -169,6 +179,18 @@ func (s *Server) handleRequestHeaders(ctx context.Context, v *extProcPb.Processi
 	_, span := s.Tracer.Start(ctx, "endpoint_picker.pick", trace.WithSpanKind(trace.SpanKindInternal))
 	defer span.End()
 
+	prio := s.priority(hdr)
+	adm := s.Picker.Admit(prio)
+	span.SetAttributes(
+		attribute.String("endpoint_picker.priority", prio),
+		attribute.Bool("endpoint_picker.saturated", adm.Saturated),
+		attribute.Bool("endpoint_picker.shed", adm.Shed),
+	)
+	if adm.Shed {
+		s.Log.Info("飽和，丟掉請求", "priority", prio)
+		return shedResponse(s.RetryAfter)
+	}
+
 	d := s.Picker.Pick(hdr[s.SessionHeader])
 
 	scores := make([]string, 0, len(d.Candidates))
@@ -189,6 +211,44 @@ func (s *Server) handleRequestHeaders(ctx context.Context, v *extProcPb.Processi
 		span.SetStatus(codes.Error, "no endpoint")
 	}
 	return destinationResponse(d.Endpoint)
+}
+
+// priority 決定請求的優先序：標頭帶的認得就用它；否則查呼叫來源對應；都沒有是 standard。
+func (s *Server) priority(hdr headerCarrier) string {
+	if v := strings.ToLower(strings.TrimSpace(hdr[PriorityHeader])); picker.ValidPriority(v) {
+		return v
+	}
+	if s.SourceHeader != "" {
+		if src, ok := hdr[s.SourceHeader]; ok {
+			if v, ok := s.SourcePriority[src]; ok {
+				if v = strings.ToLower(v); picker.ValidPriority(v) {
+					return v
+				}
+			}
+		}
+	}
+	return picker.Standard
+}
+
+// shedResponse 直接回 429 給呼叫端，閘道不轉發到上游。
+func shedResponse(retryAfter int) *extProcPb.ProcessingResponse {
+	if retryAfter < 1 {
+		retryAfter = 1
+	}
+	return &extProcPb.ProcessingResponse{
+		Response: &extProcPb.ProcessingResponse_ImmediateResponse{
+			ImmediateResponse: &extProcPb.ImmediateResponse{
+				Status: &typePb.HttpStatus{Code: typePb.StatusCode_TooManyRequests},
+				Headers: &extProcPb.HeaderMutation{
+					SetHeaders: []*configPb.HeaderValueOption{
+						{Header: &configPb.HeaderValue{Key: "retry-after", RawValue: []byte(strconv.Itoa(retryAfter))}},
+						{Header: &configPb.HeaderValue{Key: "content-type", RawValue: []byte("application/json")}},
+					},
+				},
+				Body: []byte(`{"error":{"message":"all inference instances are saturated; retry later","type":"overloaded","code":429}}`),
+			},
+		},
+	}
 }
 
 // destinationResponse 回覆 request headers：設目的地標頭。endpoint 是空的就不設，閘道回 503。

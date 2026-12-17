@@ -66,6 +66,7 @@ type Picker struct {
 	all  []*instance // 照設定順序；同分時取順序在前的
 	gens []*instance
 	rr   uint64
+	shed map[string]uint64 // 各優先序被丟的筆數
 
 	// scoreHook 只給測試用：在評分前呼叫，可用來製造 panic。
 	scoreHook func()
@@ -78,6 +79,7 @@ func New(cfg config.Config, log *slog.Logger) *Picker {
 		client: &http.Client{Timeout: cfg.Poll.Timeout},
 		log:    log,
 		now:    time.Now,
+		shed:   map[string]uint64{},
 	}
 	for _, c := range cfg.Instances {
 		in := &instance{cfg: c}
@@ -335,6 +337,92 @@ func (p *Picker) Fallback(session string, reason string) Decision {
 	}
 }
 
+// 優先序，見 config。
+const (
+	Critical  = config.Critical
+	Standard  = config.Standard
+	Sheddable = config.Sheddable
+)
+
+// ValidPriority 見 config.ValidPriority。
+func ValidPriority(v string) bool { return config.ValidPriority(v) }
+
+// Admission 是一筆請求要不要收的判斷。
+type Admission struct {
+	Priority  string
+	Saturated bool // 判斷當下整組實例飽和
+	Shed      bool // 要回 429，不轉發
+}
+
+// full 回傳實例有沒有達到任一個設定的門檻。
+func (p *Picker) full(in *instance) bool {
+	s := p.cfg.Shedding
+	if s.WaitingThreshold != nil && in.waiting >= *s.WaitingThreshold {
+		return true
+	}
+	if s.KVCacheThreshold != nil && in.kv >= *s.KVCacheThreshold {
+		return true
+	}
+	return false
+}
+
+// saturated：所有能用的生成式實例都達到門檻才算飽和。
+// 沒設門檻、或一個能用的實例都沒有（讀不到指標，狀況未知）都不算飽和，照收。
+func (p *Picker) saturated(now time.Time) bool {
+	if !p.cfg.Shedding.Enabled() {
+		return false
+	}
+	n := 0
+	for _, in := range p.gens {
+		if !p.usable(in, now) {
+			continue
+		}
+		if !p.full(in) {
+			return false
+		}
+		n++
+	}
+	return n > 0
+}
+
+// Admit 判斷優先序 priority（三級之一）的請求要不要收。只有飽和時的 sheddable 不收。
+// 出錯（panic）時照收：寧可多排隊，不把該收的請求丟掉。
+func (p *Picker) Admit(priority string) (a Admission) {
+	a.Priority = priority
+	defer func() {
+		if r := recover(); r != nil {
+			p.log.Error("判斷飽和時 panic，照收", "panic", r)
+			a = Admission{Priority: priority}
+		}
+	}()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	a.Saturated = p.saturated(p.now())
+	if a.Saturated && priority == config.Sheddable {
+		a.Shed = true
+		p.shed[priority]++
+	}
+	return a
+}
+
+// Saturated 回傳目前整組實例是否飽和。
+func (p *Picker) Saturated() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.saturated(p.now())
+}
+
+// ShedCounts 回傳各優先序被丟的筆數（三級都有鍵）。
+func (p *Picker) ShedCounts() map[string]uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make(map[string]uint64, len(config.Priorities))
+	for _, pr := range config.Priorities {
+		out[pr] = p.shed[pr]
+	}
+	return out
+}
+
 // InstanceStatus 是 /status 回的一個實例。
 type InstanceStatus struct {
 	Address  string  `json:"address"`
@@ -348,6 +436,7 @@ type InstanceStatus struct {
 	KVCache  float64 `json:"kv_cache"`
 	Sent     float64 `json:"sent_since_poll"`
 	Score    float64 `json:"score,omitempty"`
+	Full     bool    `json:"full"` // 達到 shedding 的任一個門檻
 	LastOK   string  `json:"last_ok,omitempty"`
 	LastErr  string  `json:"last_error,omitempty"`
 }
@@ -363,7 +452,7 @@ func (p *Picker) Status() []InstanceStatus {
 			Address: in.cfg.Address, Kind: string(in.cfg.Kind), Card: in.cfg.Card(),
 			Healthy: in.healthy, Usable: p.usable(in, now), Failures: in.failures,
 			Running: in.running, Waiting: in.waiting, KVCache: in.kv, Sent: in.sent,
-			LastErr: in.lastErr,
+			LastErr: in.lastErr, Full: in.cfg.Kind == config.Generative && p.full(in),
 		}
 		if !in.lastOK.IsZero() {
 			st.LastOK = in.lastOK.UTC().Format(time.RFC3339Nano)

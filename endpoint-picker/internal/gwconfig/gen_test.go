@@ -3,6 +3,7 @@ package gwconfig
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -45,6 +46,9 @@ func TestGenerateWorkloadsFromPickerConfig(t *testing.T) {
 	if ir.EndpointPicker.Host != "127.0.0.1:9002" || ir.DestinationMode != "validated" {
 		t.Fatalf("inferenceRouting %+v", ir)
 	}
+	if doc.Binds[0].Listeners[0].Routes[0].Policies != nil || strings.Contains(string(out), "timeout") {
+		t.Fatalf("沒設 request_timeout 不應寫 timeout：\n%s", out)
+	}
 	// 連接埠鍵要是字串：agentgateway 寫回設定時，整數鍵會出 warning
 	if !strings.Contains(string(out), `"8000": 8001`) {
 		t.Fatalf("連接埠鍵沒加引號：\n%s", out)
@@ -59,5 +63,18 @@ func TestGenerateRejectsUnspecifiedListen(t *testing.T) {
 		if _, err := Generate(c); err == nil {
 			t.Errorf("listen %q 應報錯", l)
 		}
+	}
+}
+
+func TestGenerateRequestTimeout(t *testing.T) {
+	c := config.Default()
+	c.Instances = []config.Instance{{Address: "192.0.2.11:8000", Kind: config.Generative, Host: "gpu-a"}}
+	c.Gateway.RequestTimeout = 90 * time.Second
+	out, err := Generate(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "timeout:\n                requestTimeout: 1m30s\n") {
+		t.Fatalf("路由應有 timeout.requestTimeout: 1m30s：\n%s", out)
 	}
 }

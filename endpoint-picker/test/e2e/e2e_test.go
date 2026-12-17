@@ -5,6 +5,7 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -125,6 +127,62 @@ func docker(t *testing.T, args ...string) {
 	}
 }
 
+func post(t *testing.T, base string, kv ...string) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, base+"/v1/chat/completions",
+		strings.NewReader(`{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	for i := 0; i+1 < len(kv); i += 2 {
+		req.Header.Set(kv[i], kv[i+1])
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	return resp
+}
+
+func getBody(t *testing.T, url string) string {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return string(b)
+}
+
+func getJSON(t *testing.T, url string, v any) {
+	t.Helper()
+	if err := json.Unmarshal([]byte(getBody(t, url)), v); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// totalRequests 是所有假實例收過的生成請求筆數加總。
+func totalRequests(t *testing.T) int {
+	t.Helper()
+	n := 0
+	for _, u := range fakes {
+		v, err := strconv.Atoi(strings.TrimSpace(getBody(t, u+"/admin/requests")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		n += v
+	}
+	return n
+}
+
+func fakeStreams(t *testing.T, name string) fakevllm.Streams {
+	t.Helper()
+	var st fakevllm.Streams
+	getJSON(t, fakes[name]+"/admin/streams", &st)
+	return st
+}
+
 func median(ds []time.Duration) time.Duration {
 	s := append([]time.Duration(nil), ds...)
 	sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
@@ -200,6 +258,86 @@ func TestEndToEnd(t *testing.T) {
 		}
 		setMetrics(t, allBut("u2"))
 		waitPolls()
+	})
+
+	t.Run("飽和時 sheddable 回 429 不轉發，其他照轉發", func(t *testing.T) {
+		m := map[string]fakevllm.Metrics{}
+		for n := range fakes {
+			m[n] = fakevllm.Metrics{Waiting: 10} // picker.yaml 的 waiting_threshold 是 5
+		}
+		setMetrics(t, m)
+		waitPolls()
+		before := totalRequests(t)
+		for _, h := range [][]string{{"x-inference-priority", "sheddable"}, {"x-caller", "batch-job"}} {
+			resp := post(t, gateway, h...)
+			if resp.StatusCode != 429 || resp.Header.Get("Retry-After") != "2" {
+				t.Fatalf("%v：預期 429 且 Retry-After 2，實際 HTTP %d、Retry-After %q", h, resp.StatusCode, resp.Header.Get("Retry-After"))
+			}
+		}
+		if after := totalRequests(t); after != before {
+			t.Fatalf("429 的請求不應送到上游：上游收到 %d 筆", after-before)
+		}
+		for _, h := range [][]string{{"x-inference-priority", "critical"}, {"x-inference-priority", "standard"}, {"x-caller", "batch-job", "x-inference-priority", "critical"}} {
+			if resp := post(t, gateway, h...); resp.StatusCode != 200 {
+				t.Fatalf("%v：飽和時應轉發，實際 HTTP %d", h, resp.StatusCode)
+			}
+		}
+		var st struct {
+			Saturated bool              `json:"saturated"`
+			Shed      map[string]uint64 `json:"shed"`
+		}
+		getJSON(t, status+"/status", &st)
+		if !st.Saturated || st.Shed["sheddable"] != 2 || st.Shed["critical"] != 0 || st.Shed["standard"] != 0 {
+			t.Fatalf("/status：saturated=%v shed=%v", st.Saturated, st.Shed)
+		}
+		body := getBody(t, status+"/metrics")
+		for _, want := range []string{"endpoint_picker_saturated 1", `endpoint_picker_shed_total{priority="sheddable"} 2`} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("/metrics 沒有 %q：\n%s", want, body)
+			}
+		}
+		setMetrics(t, allBut("u2"))
+		waitPolls()
+		if resp := post(t, gateway, "x-inference-priority", "sheddable"); resp.StatusCode != 200 {
+			t.Fatalf("不飽和後 sheddable 應轉發，實際 HTTP %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("呼叫端斷線後上游連線多久關閉", func(t *testing.T) {
+		setMetrics(t, allBut("u2"))
+		waitPolls()
+		before := fakeStreams(t, "u2")
+		ctx, cancel := context.WithCancel(context.Background())
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, gateway+"/v1/chat/completions",
+			strings.NewReader(`{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("x-fake-chunks", "100") // 每塊 50 ms，約 5 秒
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 1024)
+		if _, err := resp.Body.Read(buf); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(300 * time.Millisecond)
+		cancel() // 關掉呼叫端的 TCP 連線
+		resp.Body.Close()
+		closed := time.Now()
+		for time.Since(closed) < 7*time.Second {
+			st := fakeStreams(t, "u2")
+			if st.Cancelled > before.Cancelled {
+				d := time.UnixMilli(st.LastCancelUnixMilli).Sub(closed)
+				t.Logf("呼叫端斷線後 %.0f ms 上游看到連線關閉", float64(d.Milliseconds()))
+				return
+			}
+			if st.Completed > before.Completed {
+				t.Logf("呼叫端斷線後上游仍送完整段串流（%.1f 秒後送完），沒有收到斷線", time.Since(closed).Seconds())
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatal("7 秒內上游既沒送完也沒看到斷線")
 	})
 
 	t.Run("停掉 picker 時閘道回 500，重啟後恢復", func(t *testing.T) {

@@ -1,11 +1,13 @@
 // Package fakevllm 是測試用的假 vLLM：/metrics 回可調的指標，
-// /v1/chat/completions 回固定塊數的 SSE 串流。單元測試與端到端測試共用。
+// /v1/chat/completions 回固定塊數的 SSE 串流（請求標頭 x-fake-chunks 可改這一筆的塊數）。
+// 單元測試與端到端測試共用。
 package fakevllm
 
 import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -29,6 +31,14 @@ type Server struct {
 	mu       sync.Mutex
 	m        Metrics
 	requests int
+	streams  Streams
+}
+
+// Streams 記錄串流怎麼結束：送完，或用戶端（閘道）先關掉連線。
+type Streams struct {
+	Completed           int   `json:"completed"`
+	Cancelled           int   `json:"cancelled"`
+	LastCancelUnixMilli int64 `json:"last_cancel_unix_ms"` // 最後一次看到連線關閉的時間
 }
 
 // New 建立假 vLLM。
@@ -48,6 +58,20 @@ func (s *Server) Requests() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.requests
+}
+
+// Streams 回傳串流結束方式的統計。
+func (s *Server) Streams() Streams {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.streams
+}
+
+func (s *Server) cancelled() {
+	s.mu.Lock()
+	s.streams.Cancelled++
+	s.streams.LastCancelUnixMilli = time.Now().UnixMilli()
+	s.mu.Unlock()
 }
 
 // Chunk 回傳第 i 塊 SSE 的內容。直連與經閘道比對時用。
@@ -91,6 +115,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodGet && r.URL.Path == "/admin/requests":
 		fmt.Fprintf(w, "%d\n", s.Requests())
+	case r.Method == http.MethodGet && r.URL.Path == "/admin/streams":
+		s.mu.Lock()
+		st := s.streams
+		s.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(st)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/chat/completions":
 		s.mu.Lock()
 		s.requests++
@@ -99,21 +129,30 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Served-By", s.Name)
 		w.WriteHeader(http.StatusOK)
 		f, _ := w.(http.Flusher)
-		for i := 0; i < s.Chunks; i++ {
+		chunks := s.Chunks
+		if n, err := strconv.Atoi(r.Header.Get("x-fake-chunks")); err == nil && n > 0 {
+			chunks = n
+		}
+		for i := 0; i < chunks; i++ {
 			if i > 0 {
 				select {
 				case <-r.Context().Done():
+					s.cancelled()
 					return
 				case <-time.After(s.Interval):
 				}
 			}
 			if _, err := fmt.Fprint(w, s.Chunk(i)); err != nil {
+				s.cancelled()
 				return
 			}
 			if f != nil {
 				f.Flush()
 			}
 		}
+		s.mu.Lock()
+		s.streams.Completed++
+		s.mu.Unlock()
 	default:
 		http.NotFound(w, r)
 	}

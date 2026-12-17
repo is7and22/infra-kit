@@ -67,10 +67,19 @@ type backend struct {
 	Policies policies   `yaml:"policies"`
 }
 
+type timeout struct {
+	RequestTimeout string `yaml:"requestTimeout"`
+}
+
+type routePolicies struct {
+	Timeout timeout `yaml:"timeout"`
+}
+
 type route struct {
-	Name     string    `yaml:"name"`
-	Matches  []match   `yaml:"matches"`
-	Backends []backend `yaml:"backends"`
+	Name     string         `yaml:"name"`
+	Matches  []match        `yaml:"matches"`
+	Policies *routePolicies `yaml:"policies,omitempty"`
+	Backends []backend      `yaml:"backends"`
 }
 
 type listener struct {
@@ -127,6 +136,12 @@ func Generate(c config.Config) ([]byte, error) {
 				}},
 			}},
 		}},
+	}
+	if g.RequestTimeout > 0 {
+		// agentgateway 的 requestTimeout 算到收到回應標頭為止，不含串流回應的 body
+		doc.Binds[0].Listeners[0].Routes[0].Policies = &routePolicies{
+			Timeout: timeout{RequestTimeout: g.RequestTimeout.String()},
+		}
 	}
 	for _, in := range c.Instances {
 		if in.Kind != config.Generative {
