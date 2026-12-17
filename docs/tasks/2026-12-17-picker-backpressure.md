@@ -1,0 +1,81 @@
+---
+type: ticket
+status: open
+session: backend-ik-picker-backpressure
+repo: infra-kit
+maps_to: [賦能]
+---
+# endpoint-picker：卡都滿了依優先序回 429，呼叫端斷線時 GPU 跟著停
+
+主題歸：mini-16 (3)（協調 session 名稱，回報與提問用 SendMessage 傳給它）
+角色：backend
+範圍：`endpoint-picker/`（設定、評分與派送、`gateway-config` 產出的閘道設定、狀態端點）、`endpoint-picker/test/`、README
+契約：跨 repo 的 header 約定見下「優先序 header」，agent-kit 同日的 overload-deadline 單用同一份，不得各自改名
+對應：賦能（使用者看不到：尖峰時保住重要請求的延遲，丟掉可丟的請求）
+讀取：呼叫端收到 429 與 `Retry-After`；狀態端點與指標看得到各優先序被丟幾筆
+風險：中（派送路徑上的新判斷；判斷錯會把該收的請求丟掉，或該丟的照收。預設關閉，不設定就和現在一樣）
+舊版 app 相容：不適用（沒有設定就不啟用，既有部署升 tag 行為不變）
+authorized: 「現在如果要對比 tp1999 這些功能都要上去.包含 aegra」（2026-12-17，使用者對協調 mini-16 (3)）
+authorized: 「先寫代碼.明天透過跳板可以呼叫市府正式環境的gpu」（2026-12-17，使用者對協調 mini-16 (3)）
+協調解讀（可駁回）：本單只做閘道側；門檻數字不定預設值，由部署設定給，明天加壓後再訂。
+
+## 一句話
+
+現在 picker 只負責選卡，所有卡都在排隊時仍照收，延遲一路拉長。照 Gateway API Inference Extension 的做法：派送前判斷整組實例是否飽和，飽和時把「可丟」的請求立刻回 429，其他照排隊；呼叫端放棄（斷線）時，那筆在 vLLM 的生成要跟著中止。
+
+## 優先序 header（跨 repo 約定）
+
+- header 名 `x-inference-priority`，值 `critical`、`standard`、`sheddable`，大小寫不分
+- 沒帶或值不認得：先看設定的「呼叫來源對應」，再沒有就是 `standard`
+- 呼叫來源對應：設定檔依請求的某個 header 值（例：閘道驗證後帶的金鑰名或服務名，鍵名可設定）對到一級。兩者都有時 header 優先
+
+## 這一步要改
+
+0. 先盤點（寫進進度「步 0」段）：
+   - picker 現在讀到哪些指標（排隊數、執行中、KV cache 使用率），哪些可以拿來判斷飽和
+   - ext_proc 回應能不能直接回 429（ImmediateResponse）而不轉發；agentgateway 對接的版本支不支援
+   - 呼叫端斷線時，agentgateway 會不會關掉對 vLLM 的上游連線（vLLM 在連線關閉時中止該請求）。用假上游量測，不靠文件推論
+   - agentgateway 的路由能不能設單筆最長時間，`gateway-config` 怎麼產出
+1. 飽和判斷：路由內所有健康的生成式實例都達到門檻（排隊數 ≥ N，或 KV cache 使用率 ≥ P，兩個門檻都可設、沒設就不判斷）才算飽和。只有一部分實例滿時照現有評分選閒的
+2. 飽和時：`sheddable` 回 429 帶 `Retry-After`（秒數可設），不轉發；`critical`、`standard` 照現在派送
+3. 單筆最長時間：設定給了就寫進 `gateway-config` 產出的路由設定
+4. 斷線取消：步 0 量到 agentgateway 會傳就寫測試守住；不會傳就停下回報，不自己改 agentgateway
+5. 狀態端點與指標：各優先序被丟筆數、目前是否飽和
+6. README：設定項、header 約定、飽和的定義、「門檻由部署依加壓數據訂」
+
+## 最容易漏的地方
+
+- 飽和要看「全部健康實例都滿」，不是任一台滿；只看一台會在另一台還閒時就開始丟請求，不會有錯誤訊息，只看到 429 變多
+- 不健康（讀不到指標）的實例不算進「全部」，但所有實例都讀不到時不得判成飽和而全丟；要當成未知，照收
+- `critical` 永遠不丟。測試要有「飽和時 critical 仍被轉發」
+- 沒設門檻時行為要與現在完全相同，既有測試不得改斷言
+
+## 不要做
+
+- 不訂門檻預設數字；不改 agentgateway 原始碼；不碰任何項目的部署
+- 單子、README、測試不得出現任何客戶、主機、業務名詞（公開 repo）
+
+實際路徑：呼叫端帶 `x-inference-priority` 送生成請求 → agentgateway → picker 判斷飽和與優先序 → 轉發到 vLLM 或直接回 429；呼叫端斷線 → agentgateway 關上游 → vLLM 中止
+寫入端：picker 的派送決策（步 0 寫出函式名）；`gateway-config` 的路由逾時欄位
+驗收分派：執行者自驗
+手冊：不適用（理由：元件開發者文件，README 即是）
+資源：手機 無；頻道 無；併主幹 照收尾規則；閘門 無；等 無
+
+## 驗收
+
+1. 測試：兩個假實例都排隊 ≥ N，`sheddable` 得 429 且有 `Retry-After`、假上游沒收到；`standard`、`critical` 被轉發。會紅：飽和判斷沒接上，或丟錯優先序
+2. 測試：只有一個實例 ≥ N，`sheddable` 被轉發到另一個。會紅：判斷寫成任一台滿
+3. 測試：所有實例都讀不到指標，`sheddable` 仍被轉發。會紅：未知當成飽和
+4. 測試：沒帶 header，呼叫來源對應到 `sheddable` 時飽和會被丟；同時帶 header `critical` 時被轉發。會紅：優先順序反了
+5. 測試：沒設任何門檻時，既有派送測試全綠且斷言未改
+6. 斷線：步 0 結論是會傳的話，測試假上游在呼叫端斷線後一秒內看到連線關閉。會紅：上游連線留著
+7. 測試綠、`pre-commit run --all-files` 綠
+
+收尾：照 infra-kit 收尾規則，併 main 並 push；打 tag 由協調決定，執行 session 不打。
+技術 skill：`infra-kit-expert`
+
+## 落點
+
+（結案時照 dev-checks ticket-format 填）
+
+## 進度
