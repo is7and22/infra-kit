@@ -21,11 +21,11 @@
    ```dockerfile
    FROM <項目>-celery-base:5.7.0
    COPY requirements.txt /tmp/project-requirements.txt
-   RUN pip install --no-cache-dir -r /tmp/project-requirements.txt
+   RUN pip install --no-cache-dir -c /opt/exec-host/requirements.lock -r /tmp/project-requirements.txt
    COPY <模組>/ /app/<模組>/
    ```
 
-   `<項目>-celery-base:5.7.0` 是用 `vendor/infra-kit/exec-host/celery` 建出的範本映像。項目的套件不要動到 `requirements.lock` 已鎖的版本（`pip install` 會照樣換掉，不會有錯誤訊息）
+   `<項目>-celery-base:5.7.0` 是用 `vendor/infra-kit/exec-host/celery` 建出的範本映像。`-c /opt/exec-host/requirements.lock` 讓項目的套件不能換掉範本已鎖的版本，衝突時 `pip install` 直接失敗。少了 `-c` 會照樣換掉，沒有錯誤訊息
 3. compose：照 `compose.example.yaml`，一組 worker 一個服務。每個服務要設：
 
    | 變數 | 填什麼 |

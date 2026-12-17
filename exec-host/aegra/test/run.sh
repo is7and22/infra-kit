@@ -1,8 +1,11 @@
 #!/bin/sh
 # 用範本的映像起 Aegra（本機 PostgreSQL、Redis，worker 模式），驗：
 #   1. 掛範例圖，用 LangGraph SDK 跑一次 run，收到串流結束事件 end；沒帶憑證得 401
-#   2. auth.path 指向不存在的模組：行程以結束碼 2 退出，存活期間 API 埠從沒開過
-#   3. 設定完全沒有 auth：同樣結束碼 2、埠沒開（Aegra 本身只記警告照常啟動）
+#   2. auth.path 指向不存在的模組：行程以結束碼 2 退出，存活期間探埠都沒開
+#   3. 設定完全沒有 auth、AUTH_TYPE=noop（Aegra 的預設）：同樣結束碼 2、埠沒開
+#      （這個組合 Aegra 本身只記警告照常啟動，結束碼 2 證明是範本的 preflight 擋下）
+# 結束碼 2 是 preflight 的；Aegra 自己拒絕啟動是 3，所以拿掉 preflight 時 2、3 兩案都會紅。
+# 探埠是離散時點，主要的判定是結束碼。
 # 要 Docker。在 repo 根目錄跑：./exec-host/aegra/test/run.sh
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -43,11 +46,11 @@ until docker exec "$PG" pg_isready -U aegra -d aegra > /dev/null 2>&1; do
     sleep 1
 done
 
-# 範本 compose 給 Aegra 的環境變數，與 compose.example.yaml 同一組
+# 範本 compose 給 Aegra 的環境變數，與 compose.example.yaml 同一組。$1 是 AUTH_TYPE
 aegra_env() {
     echo "-e DATABASE_URL=postgresql://aegra:aegra@$PG:5432/aegra"
     echo "-e REDIS_BROKER_ENABLED=true -e REDIS_URL=redis://$REDIS:6379/0"
-    echo "-e AUTH_TYPE=custom -e AEGRA_CONFIG=/app/project/aegra.json"
+    echo "-e AUTH_TYPE=$1 -e AEGRA_CONFIG=/app/project/aegra.json"
     echo "-e EXAMPLE_API_TOKEN=$TOKEN -e OTEL_TARGETS="
 }
 
@@ -63,12 +66,12 @@ except OSError:
 "
 }
 
-# 起一個驗證設定錯的 Aegra，等它退出；期間持續探埠。$1 說明 $2 掛進去的 aegra.json
+# 起一個驗證設定錯的 Aegra，等它退出；期間持續探埠。$1 說明 $2 掛進去的 aegra.json $3 AUTH_TYPE
 expect_refuse() {
     echo "== $1（預期拒絕啟動）=="
     docker rm -f "$APP" > /dev/null 2>&1 || true
     # shellcheck disable=SC2046
-    docker run -d --name "$APP" --network "$NET" $(aegra_env) \
+    docker run -d --name "$APP" --network "$NET" $(aegra_env "$3") \
         -v "$AEGRA_DIR/example:/app/project:ro" \
         -v "$2:/app/project/aegra.json:ro" \
         "$IMAGE" > /dev/null
@@ -86,7 +89,7 @@ expect_refuse() {
     code="$(docker inspect -f '{{.State.ExitCode}}' "$APP")"
     docker logs "$APP" 2>&1 | tail -3
     [ "$code" = 2 ] || { echo "FAIL：$1 時結束碼應為 2，得到 $code" >&2; exit 1; }
-    [ "$opened" = no ] || { echo "FAIL：$1 時 API 埠曾經開啟" >&2; exit 1; }
+    [ "$opened" = no ] || { echo "FAIL：$1 時探到 API 埠開著" >&2; exit 1; }
     echo "OK：$1 時結束碼 2、API 埠沒開"
 }
 
@@ -98,13 +101,13 @@ cat > "$TMP/no-auth.json" <<'EOF'
 EOF
 chmod 644 "$TMP"/*.json
 
-expect_refuse "auth.path 指向不存在的模組" "$TMP/missing-auth.json"
-expect_refuse "設定沒有 auth" "$TMP/no-auth.json"
+expect_refuse "auth.path 指向不存在的模組" "$TMP/missing-auth.json" custom
+expect_refuse "設定沒有 auth、AUTH_TYPE=noop" "$TMP/no-auth.json" noop
 
 echo "== 掛範例圖，用 LangGraph SDK 跑 run =="
 docker rm -f "$APP" > /dev/null 2>&1 || true
 # shellcheck disable=SC2046
-docker run -d --name "$APP" --network "$NET" $(aegra_env) \
+docker run -d --name "$APP" --network "$NET" $(aegra_env custom) \
     -v "$AEGRA_DIR/example:/app/project:ro" \
     "$IMAGE" > /dev/null
 i=0

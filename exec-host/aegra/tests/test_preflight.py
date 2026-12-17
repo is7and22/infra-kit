@@ -40,7 +40,7 @@ class PreflightTest(unittest.TestCase):
         else:
             sys.modules["langgraph_sdk"] = self._saved_sdk
         sys.path[:] = self._saved_path
-        for name in [n for n in sys.modules if n.startswith("ik_pf_")]:
+        for name in [n for n in sys.modules if n.startswith(("ik_pf_", "auth_module_"))]:
             del sys.modules[name]
         self.tmp.cleanup()
 
@@ -72,11 +72,40 @@ class PreflightTest(unittest.TestCase):
         env = self.write_config({"auth": {"path": "./auth.py:auth"}}, {"auth.py": AUTH_OK})
         self.assertEqual(self.run_main(env)[0], 0)
 
-    def test_module_auth_loads_via_dependencies(self):
+    def test_module_auth_loads_when_installed(self):
+        # 模組形式只找得到已安裝的套件：以 sys.path 模擬 site-packages
         env = self.write_config(
-            {"dependencies": ["./src"], "auth": {"path": "ik_pf_pkg.myauth:auth"}},
-            {"src/ik_pf_pkg/__init__.py": "", "src/ik_pf_pkg/myauth.py": AUTH_OK},
+            {"auth": {"path": "ik_pf_pkg.myauth:auth"}},
+            {"site/ik_pf_pkg/__init__.py": "", "site/ik_pf_pkg/myauth.py": AUTH_OK},
         )
+        sys.path.insert(0, str(self.dir / "site"))
+        self.assertEqual(self.run_main(env)[0], 0)
+
+    def test_file_auth_registered_in_sys_modules(self):
+        # 與 Aegra 一樣先放進 sys.modules：dataclass 在 from __future__ import annotations 下會查它
+        text = (
+            "from __future__ import annotations\n"
+            "from dataclasses import dataclass\n"
+            "from typing import ClassVar\n"
+            "@dataclass\n"
+            "class Cfg:\n"
+            "    names: ClassVar[list[str]] = []\n"
+            "    issuer: str = 'x'\n"
+        ) + AUTH_OK
+        env = self.write_config({"auth": {"path": "./auth.py:auth"}}, {"auth.py": text})
+        code, err = self.run_main(env)
+        self.assertEqual(code, 0, err)
+
+    def test_custom_routes_with_auth(self):
+        env = self.write_config(
+            {"auth": {"path": "./auth.py:auth"}, "http": {"app": "./app.py:app", "enable_custom_route_auth": True}},
+            {"auth.py": AUTH_OK},
+        )
+        self.assertEqual(self.run_main(env)[0], 0)
+
+    def test_custom_routes_unauthenticated_allowed_explicitly(self):
+        env = self.write_config({"auth": {"path": "./auth.py:auth"}, "http": {"app": "./app.py:app"}}, {"auth.py": AUTH_OK})
+        env["AEGRA_ALLOW_UNAUTHENTICATED_ROUTES"] = "true"
         self.assertEqual(self.run_main(env)[0], 0)
 
     def test_no_auth_allowed_explicitly(self):
@@ -97,6 +126,34 @@ class PreflightTest(unittest.TestCase):
     def test_missing_auth_file(self):
         env = self.write_config({"auth": {"path": "./missing_auth.py:auth"}})
         self.assert_refused(env, "找不到檔案")
+
+    def test_module_in_dependencies_not_installed(self):
+        # Aegra 載入驗證時 dependencies 還沒進 sys.path，會拒絕啟動；preflight 要同樣擋
+        env = self.write_config(
+            {"dependencies": ["./src"], "auth": {"path": "ik_pf_dep.myauth:auth"}},
+            {"src/ik_pf_dep/__init__.py": "", "src/ik_pf_dep/myauth.py": AUTH_OK},
+        )
+        self.assert_refused(env, "匯入失敗")
+
+    def test_custom_routes_without_auth(self):
+        env = self.write_config({"auth": {"path": "./auth.py:auth"}, "http": {"app": "./app.py:app"}}, {"auth.py": AUTH_OK})
+        self.assert_refused(env, "enable_custom_route_auth")
+
+    def test_custom_routes_auth_not_true(self):
+        env = self.write_config(
+            {"auth": {"path": "./auth.py:auth"}, "http": {"app": "./app.py:app", "enable_custom_route_auth": "yes"}},
+            {"auth.py": AUTH_OK},
+        )
+        self.assert_refused(env, "enable_custom_route_auth")
+
+    def test_unexpected_error_is_config_error(self):
+        env = self.write_config({"auth": {"path": "./auth.py:auth"}}, {"auth.py": AUTH_OK})
+        saved = preflight.load_auth
+        preflight.load_auth = lambda *a: (_ for _ in ()).throw(TypeError("bad type"))
+        try:
+            self.assert_refused(env, "TypeError")
+        finally:
+            preflight.load_auth = saved
 
     def test_missing_auth_module(self):
         env = self.write_config({"auth": {"path": "ik_pf_does_not_exist:auth"}})

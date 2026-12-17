@@ -30,6 +30,8 @@
    ```
 
    相對路徑從 `aegra.json` 所在目錄算。`graphs` 的鍵是 SDK 送 run 時用的 assistant 名稱。
+
+   `auth.path` 寫成檔案形式（`./auth.py:auth`）。寫成模組形式（`<套件>.auth:auth`）時，套件要裝在映像裡：Aegra 先載入驗證、之後才把 `dependencies` 加進 `sys.path`，放在 `dependencies` 目錄裡的模組找不到，會拒絕啟動。
 2. 驗證模組：一個 `langgraph_sdk.Auth` 實例。**Aegra 0.14.0 呼叫 `@auth.authenticate` 時只傳一個位置參數：請求標頭的 dict**（鍵為小寫），不像 LangGraph Platform 依參數名注入 `authorization`。照 LangGraph 文件寫成 `def authenticate(authorization: str | None)` 時，參數拿到的是整個 dict，驗證會一直失敗，見 `example/auth.py`
 3. compose：照 `compose.example.yaml`。要填的環境變數：
 
@@ -47,10 +49,10 @@
 ```dockerfile
 FROM <項目>-aegra-base:0.14.0
 COPY requirements.txt /tmp/project-requirements.txt
-RUN pip install --no-cache-dir -r /tmp/project-requirements.txt
+RUN pip install --no-cache-dir -c /opt/exec-host/requirements.lock -r /tmp/project-requirements.txt
 ```
 
-`<項目>-aegra-base:0.14.0` 是用 `vendor/infra-kit/exec-host/aegra` 建出的範本映像。項目的套件不要動到 `requirements.lock` 已鎖的版本（`pip install` 會照樣換掉，不會有錯誤訊息）；衝突時回報，由範本升版處理。
+`<項目>-aegra-base:0.14.0` 是用 `vendor/infra-kit/exec-host/aegra` 建出的範本映像。`-c /opt/exec-host/requirements.lock` 讓項目的套件不能換掉範本已鎖的版本：衝突時 `pip install` 直接失敗。少了 `-c`，pip 會照樣換掉、沒有錯誤訊息。衝突時回報，由範本升版處理。
 
 ## 啟動檢查
 
@@ -58,7 +60,9 @@ RUN pip install --no-cache-dir -r /tmp/project-requirements.txt
 
 - `AEGRA_CONFIG` 指的檔不存在、讀不成 JSON
 - `auth.path` 指的檔或模組不存在、匯入時丟例外、沒有那個變數、變數不是 `langgraph_sdk.Auth`
-- 設定裡完全沒有 `auth.path`。只限本機開發時可設 `AEGRA_ALLOW_NO_AUTH=true` 放行
+- 設定裡完全沒有 `auth.path`。只限本機開發時可放行：設 `AEGRA_ALLOW_NO_AUTH=true`，並把 `AUTH_TYPE` 改成 `noop`（`AUTH_TYPE=custom` 沒有 `auth.path` 時 Aegra 自己會拒絕）
+- 設了 `http.app`（自訂路由）而 `http.enable_custom_route_auth` 不是 `true`：Aegra 預設不驗證自訂路由，那些端點誰都能呼叫，沒有錯誤訊息。確定要公開時設 `AEGRA_ALLOW_UNAUTHENTICATED_ROUTES=true` 放行
+- 設定裡出現非預期的型別，檢查不下去
 
 Aegra 本身與範本各擋哪些情況（0.14.0 實測）：
 
@@ -135,6 +139,6 @@ python3 -m unittest discover -s exec-host/aegra/tests -v   # preflight，只用�
 
 `test/run.sh` 用範本映像起 Aegra（本機 PostgreSQL、Redis，worker 模式），驗：
 
-1. `auth.path` 指向不存在的模組：結束碼 2，存活期間 API 埠從沒開過
-2. 設定沒有 auth：同上
+1. `auth.path` 指向不存在的模組：結束碼 2，存活期間探埠都沒開
+2. 設定沒有 auth、`AUTH_TYPE=noop`：同上。這個組合 Aegra 本身會照常啟動，結束碼 2 證明是 preflight 擋下（Aegra 自己拒絕時是 3）
 3. 掛範例圖，用 LangGraph SDK 跑一次 run，收到串流結束事件 `end`；沒帶憑證建 thread 得 401

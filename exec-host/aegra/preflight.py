@@ -7,12 +7,15 @@
   2. 設定有 auth.path，且指到的模組匯入得了、變數是 langgraph_sdk.Auth
      沒設 auth.path 時，除非 AEGRA_ALLOW_NO_AUTH=true，否則不啟動
      （Aegra 沒設驗證時所有請求共用一個 anonymous 身分，API 誰都能呼叫）
+  3. 設了 http.app（自訂路由）時要有 http.enable_custom_route_auth: true，
+     除非 AEGRA_ALLOW_UNAUTHENTICATED_ROUTES=true（Aegra 預設不驗證自訂路由，沒有錯誤訊息）
 
 結束碼：0 通過；2 設定或環境錯（不重試，改設定再起）。
 
-路徑解析照 Aegra 0.14.0 的 auth_middleware._load_from_path：
-'./x.py:var'、'../x.py:var'、'x.py:var' 相對設定檔所在目錄；其他視為模組 'pkg.mod:var'，
-先把設定的 dependencies 加進 sys.path 再匯入。
+路徑解析照 Aegra 0.14.0 的 auth_middleware._load_from_path 與 _load_from_file：
+'./x.py:var'、'../x.py:var'、'x.py:var' 相對設定檔所在目錄，以 auth_module_<檔名> 放進 sys.modules 再執行；
+其他視為模組 'pkg.mod:var'，直接 import。Aegra 在載入驗證之後才把 dependencies 加進 sys.path，
+所以模組形式只找得到映像裡已安裝的套件，這裡也不加。
 
 只用標準函式庫與 Aegra 映像裡已有的 langgraph_sdk。
 """
@@ -59,23 +62,10 @@ def _auth_class():
     return Auth
 
 
-def _add_dependencies(config: dict, config_dir: Path) -> None:
-    deps = config.get("dependencies", [])
-    if not isinstance(deps, list):
-        raise PreflightError("'dependencies' 要是字串清單")
-    for dep in reversed(deps):
-        dep_path = Path(dep)
-        if not dep_path.is_absolute():
-            dep_path = (config_dir / dep_path).resolve()
-        if dep_path.exists() and str(dep_path) not in sys.path:
-            sys.path.insert(0, str(dep_path))
-
-
-def load_auth(auth_path: str, config: dict, config_dir: Path) -> object:
+def load_auth(auth_path: str, config_dir: Path) -> object:
     if ":" not in auth_path:
         raise PreflightError(f"auth.path={auth_path!r} 少了 ':'，格式是 './auth.py:auth' 或 'pkg.mod:auth'")
     module_path, var_name = auth_path.rsplit(":", 1)
-    _add_dependencies(config, config_dir)
 
     is_file = module_path.endswith(".py") or module_path.startswith(("./", "../"))
     if is_file:
@@ -84,13 +74,16 @@ def load_auth(auth_path: str, config: dict, config_dir: Path) -> object:
             file_path = (config_dir / file_path).resolve()
         if not file_path.is_file():
             raise PreflightError(f"auth.path={auth_path!r}：找不到檔案 {file_path}")
-        spec = importlib.util.spec_from_file_location("_exec_host_preflight_auth", str(file_path))
+        module_name = f"auth_module_{file_path.stem}"  # 與 Aegra 同名
+        spec = importlib.util.spec_from_file_location(module_name, str(file_path))
         if spec is None or spec.loader is None:
             raise PreflightError(f"auth.path={auth_path!r}：無法建立模組 {file_path}")
         module = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = module  # dataclass、pydantic 等會查 sys.modules[cls.__module__]
         try:
             spec.loader.exec_module(module)
         except Exception as e:  # 項目程式匯入時可能丟任何例外
+            sys.modules.pop(module_name, None)
             raise PreflightError(f"auth.path={auth_path!r}：匯入失敗：{type(e).__name__}: {e}") from e
     else:
         try:
@@ -123,8 +116,25 @@ def check(environ: dict[str, str]) -> str:
         )
     if not isinstance(auth_path, str):
         raise PreflightError("'auth.path' 要是字串")
-    load_auth(auth_path, config, config_dir)
+    check_custom_routes(config, environ)
+    load_auth(auth_path, config_dir)
     return f"驗證模組已載入：{auth_path}"
+
+
+def check_custom_routes(config: dict, environ: dict[str, str]) -> None:
+    http = config.get("http")
+    if http is None:
+        return
+    if not isinstance(http, dict):
+        raise PreflightError("'http' 要是物件")
+    if not http.get("app") or http.get("enable_custom_route_auth") is True:
+        return
+    if _truthy(environ.get("AEGRA_ALLOW_UNAUTHENTICATED_ROUTES")):
+        return
+    raise PreflightError(
+        "設了 http.app 但沒有 http.enable_custom_route_auth: true：Aegra 不驗證自訂路由，那些端點誰都能呼叫。"
+        "設 enable_custom_route_auth，或確定那些端點要公開時設 AEGRA_ALLOW_UNAUTHENTICATED_ROUTES=true"
+    )
 
 
 def main() -> int:
@@ -132,6 +142,9 @@ def main() -> int:
         message = check(dict(os.environ))
     except PreflightError as e:
         print(f"preflight: 不啟動：{e}", file=sys.stderr)
+        return EXIT_CONFIG
+    except Exception as e:  # 設定裡出現非預期的型別等：仍是設定錯，不啟動
+        print(f"preflight: 不啟動：設定無法檢查：{type(e).__name__}: {e}", file=sys.stderr)
         return EXIT_CONFIG
     print(f"preflight: {message}", file=sys.stderr)
     return EXIT_OK

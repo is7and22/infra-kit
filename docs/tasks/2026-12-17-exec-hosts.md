@@ -89,3 +89,19 @@ authorized: 「先寫代碼.明天透過跳板可以呼叫〔客戶〕正式環�
 - 暫定：Celery 預設 `--pool=threads`、`--prefetch-multiplier 1`（目標工作多半是等模型的 I/O；prefork 的 OTel 在 `otel/python` 標待驗證；prefetch 1 讓長工作不壓住其他格）
 - 暫定：項目 CLAUDE.md 路徑表與測試表、infra-kit-expert 技術棧表加 `exec-host/` 列（沒列的話之後改這目錄不會載 skill）
 - 發現：Aegra 0.14.0 呼叫 `@auth.authenticate` 只傳 headers dict 一個位置參數，照 LangGraph 文件寫 `authorization: str | None` 會一直失敗；已寫進 README
+- 21:03 backend-ik-exec-hosts：diff 審查後修正，見下段
+
+### diff 審查：唯讀子代理，載 infra-kit-expert 成功
+
+9 項全部採納：
+1. （必修）preflight 先加 dependencies 再匯入模組形式的 auth，與 Aegra 順序相反（Aegra lifespan 先 `get_auth_backend()`，後 `_setup_dependencies()`），會放行 Aegra 會拒絕的設定：改成不加，測試改預期拒絕，README 寫明模組形式要裝在映像裡
+2. 檔案形式的 auth 沒放進 `sys.modules`，dataclass、pydantic 這類寫法會被誤擋：照 Aegra 用 `auth_module_<檔名>` 註冊，加測試（拿掉修正時會紅）
+3. `http.app` 沒設 `enable_custom_route_auth: true` 時 Aegra 不驗證自訂路由、沒有錯誤訊息：preflight 擋，`AEGRA_ALLOW_UNAUTHENTICATED_ROUTES=true` 放行
+4. run.sh「沒有 auth」案原本帶 `AUTH_TYPE=custom`，Aegra 自己就會擋：改 noop，拿掉 preflight 時確認會紅（60 秒沒退出）
+5. 探埠是離散時點：說明改成「探埠都沒開」，主判定是結束碼
+6. README 補：`AEGRA_ALLOW_NO_AUTH` 要配 `AUTH_TYPE=noop`
+7. 非預期例外改為結束碼 2
+8. 項目 Dockerfile 範例加 `-c /opt/exec-host/requirements.lock`：實測衝突時 pip 直接失敗
+9. rebase 到 origin/main
+
+審查另提：main 上 `otel/python/README.md` 有某個項目的真名（不在本單範圍），交協調判斷
