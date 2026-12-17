@@ -1,0 +1,22 @@
+# 來源 gpu：抓 NVIDIA DCGM exporter 的 /metrics。疊在 config.yaml 上用：
+#   --config=config.yaml --config=metrics/gpu.yaml
+#
+# 需要的環境變數：
+#   DCGM_METRICS_TARGET  DCGM exporter 的 host:port，例 dcgm-exporter:9400
+# 指標名 DCGM_FI_DEV_GPU_UTIL，OpenObserve 存成小寫 dcgm_fi_dev_gpu_util。
+
+receivers:
+  prometheus/gpu:
+    config:
+      scrape_configs:
+        - job_name: dcgm
+          scrape_interval: 15s
+          static_configs:
+            - targets: ["${env:DCGM_METRICS_TARGET}"]
+
+service:
+  pipelines:
+    metrics/gpu:
+      receivers: [prometheus/gpu]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp/openobserve]

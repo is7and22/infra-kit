@@ -1,0 +1,24 @@
+# 來源 model_server：抓模型服務（vLLM）的 Prometheus /metrics。疊在 config.yaml 上用：
+#   --config=config.yaml --config=metrics/model_server.yaml
+# 各片段各自一條 metrics/<來源> pipeline：Collector 合併多份設定時清單整個取代、不相加，
+# 所以不共用同一條 pipeline 的 receivers 清單。
+#
+# 需要的環境變數：
+#   MODEL_SERVER_METRICS_TARGET  模型服務的 host:port，例 vllm:8000（路徑固定 /metrics）
+# 抓不到時只在 Collector 的 log 看得到；儀表板該列顯示「沒有收到數據」。
+
+receivers:
+  prometheus/model_server:
+    config:
+      scrape_configs:
+        - job_name: model-server
+          scrape_interval: 15s
+          static_configs:
+            - targets: ["${env:MODEL_SERVER_METRICS_TARGET}"]
+
+service:
+  pipelines:
+    metrics/model_server:
+      receivers: [prometheus/model_server]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp/openobserve]

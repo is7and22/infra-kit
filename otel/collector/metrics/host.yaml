@@ -1,0 +1,37 @@
+# 來源 host：主機整體 CPU、記憶體使用率，與每個容器的 CPU、記憶體。疊在 config.yaml 上用：
+#   --config=config.yaml --config=metrics/host.yaml
+#
+# Collector 容器要多掛兩樣（見 compose.example.yaml 的註解）：
+#   /:/hostfs:ro                                 hostmetrics 讀主機的 /proc
+#   /var/run/docker.sock:/var/run/docker.sock:ro docker_stats 讀各容器
+# 主機名取 Collector 容器的 hostname，compose 裡給 Collector 設 hostname，不然看到的是容器 id。
+
+receivers:
+  hostmetrics:
+    root_path: /hostfs
+    collection_interval: 15s
+    scrapers:
+      cpu:
+        metrics:
+          system.cpu.utilization:
+            enabled: true
+      memory:
+        metrics:
+          system.memory.utilization:
+            enabled: true
+  docker_stats:
+    endpoint: unix:///var/run/docker.sock
+    collection_interval: 15s
+
+processors:
+  resourcedetection/host:
+    detectors: [system]
+    system:
+      hostname_sources: [os]
+
+service:
+  pipelines:
+    metrics/host:
+      receivers: [hostmetrics, docker_stats]
+      processors: [memory_limiter, resourcedetection/host, batch]
+      exporters: [otlphttp/openobserve]

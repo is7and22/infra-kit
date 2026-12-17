@@ -8,6 +8,7 @@
 | `nginx/` | 入口 nginx 的官方 `ngx_otel_module` 片段 |
 | `python/` | Python 零程式注入的包法 |
 | `check/` | `check_trace.py`：到 OpenObserve 查一個 trace id，確認期望的服務都有 span 與 log |
+| `dashboard/` | 觀測儀表板產生器：依項目的資料來源清單產生 OpenObserve 可匯入的儀表板，分出慢在等還是慢在做 |
 
 整條路：項目以 submodule 取本 repo 的 tag → compose 用 `collector/` 起 Collector、入口 nginx include `nginx/` 的片段 → 應用照 `python/` 啟動 → 項目的整合測試呼叫 `check/check_trace.py` 到 OpenObserve 查。
 
@@ -73,10 +74,26 @@ OpenObserve 的位址與認證只給 Collector，應用端不需要也不應該�
 - nginx：[`nginx/README.md`](nginx/README.md)
 - Python：[`python/README.md`](python/README.md)
 - 串接檢查：[`check/check_trace.py`](check/check_trace.py)，用法見檔頭
+- 觀測儀表板：[`dashboard/README.md`](dashboard/README.md)
 
 ### Collector
 
-映像 `otel/opentelemetry-collector-contrib:0.165.0`。收 OTLP gRPC（4317）與 HTTP（4318），經 `memory_limiter`、`batch`，用 `otlphttp` 送 OpenObserve；traces 與 logs 兩條 pipeline，不收指標。
+映像 `otel/opentelemetry-collector-contrib:0.165.0`。收 OTLP gRPC（4317）與 HTTP（4318），經 `memory_limiter`、`batch`，用 `otlphttp` 送 OpenObserve；`config.yaml` 只有 traces 與 logs 兩條 pipeline，應用端不送指標。
+
+要給觀測儀表板的指標，在 `config.yaml` 上疊 `collector/metrics/` 的片段，一個資料來源一個檔，各自一條 `metrics/<來源>` pipeline：
+
+```
+--config=/etc/otelcol-contrib/config.yaml --config=/etc/otelcol-contrib/metrics/postgres.yaml
+```
+
+| 片段 | 收什麼 | 要的環境變數 |
+|---|---|---|
+| `metrics/model_server.yaml` | 模型服務（vLLM）的 `/metrics` | `MODEL_SERVER_METRICS_TARGET`（`host:port`） |
+| `metrics/postgres.yaml` | PostgreSQL 連線數、上限、交易數、新開連線 | `POSTGRES_METRICS_HOST`、`POSTGRES_METRICS_PORT`、`POSTGRES_METRICS_USER`、`POSTGRES_METRICS_PASSWORD` |
+| `metrics/host.yaml` | 主機 CPU、記憶體；各容器 CPU、記憶體 | 無；要掛 `/:/hostfs:ro` 與 docker socket |
+| `metrics/gpu.yaml` | NVIDIA DCGM exporter 的 `/metrics` | `DCGM_METRICS_TARGET`（`host:port`） |
+
+片段不要改成共用一條 pipeline：Collector 合併多份設定時清單整個取代，後疊的會蓋掉前面的 receivers，`otelcol validate` 照樣過，只是少一個來源的數據。`collector/tests/test_config.py` 擋這件事。抓不到來源（位址錯、帳密錯）只在 Collector 的 log 看得到，儀表板該列顯示「沒有收到數據」。
 
 設定檔裡的環境變數一律寫 `${env:NAME}`。寫成 `$NAME` 不會報錯，送出的是字面字串，OpenObserve 回 401，只有 Collector 的 log 看得到，應用端一切正常。`collector/tests/test_config.py` 擋這件事。
 

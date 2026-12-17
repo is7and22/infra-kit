@@ -1,0 +1,57 @@
+# 來源 postgres：PostgreSQL 的連線數、連線上限、交易數，與每秒新開連線。疊在 config.yaml 上用：
+#   --config=config.yaml --config=metrics/postgres.yaml
+#
+# 需要的環境變數：
+#   POSTGRES_METRICS_HOST      例 db
+#   POSTGRES_METRICS_PORT      例 5432
+#   POSTGRES_METRICS_USER      只讀統計的帳號（授 pg_monitor 角色即可）
+#   POSTGRES_METRICS_PASSWORD
+#
+# 每秒新開連線：postgresql receiver 沒有這項，用 sqlquery 讀 pg_stat_database.sessions
+#（PostgreSQL 14 起才有這欄），指標名 ik.postgresql.sessions，OpenObserve 裡是 ik_postgresql_sessions。
+# 連線用明文（tls.insecure、sslmode=disable），給同一台主機或同一個 compose 網路內的資料庫；
+# 跨主機要加密時項目自己覆寫這兩處。
+
+receivers:
+  postgresql:
+    endpoint: ${env:POSTGRES_METRICS_HOST}:${env:POSTGRES_METRICS_PORT}
+    username: ${env:POSTGRES_METRICS_USER}
+    password: ${env:POSTGRES_METRICS_PASSWORD}
+    collection_interval: 15s
+    tls:
+      insecure: true
+  sqlquery/postgres:
+    driver: postgres
+    host: ${env:POSTGRES_METRICS_HOST}
+    port: ${env:POSTGRES_METRICS_PORT}
+    database: postgres
+    username: ${env:POSTGRES_METRICS_USER}
+    password: ${env:POSTGRES_METRICS_PASSWORD}
+    additional_params:
+      sslmode: disable
+    collection_interval: 15s
+    queries:
+      - sql: "SELECT datname, sessions FROM pg_stat_database WHERE datname IS NOT NULL"
+        metrics:
+          - metric_name: ik.postgresql.sessions
+            value_column: sessions
+            attribute_columns: [datname]
+            data_type: sum
+            value_type: int
+            monotonic: true
+
+processors:
+  # sqlquery 的屬性名是欄位名 datname；改成跟 postgresql receiver 一樣的 db.namespace，儀表板用同一個標籤篩
+  transform/postgres_sessions:
+    metric_statements:
+      - context: datapoint
+        statements:
+          - set(attributes["db.namespace"], attributes["datname"]) where metric.name == "ik.postgresql.sessions"
+          - delete_key(attributes, "datname") where metric.name == "ik.postgresql.sessions"
+
+service:
+  pipelines:
+    metrics/postgres:
+      receivers: [postgresql, sqlquery/postgres]
+      processors: [memory_limiter, transform/postgres_sessions, batch]
+      exporters: [otlphttp/openobserve]

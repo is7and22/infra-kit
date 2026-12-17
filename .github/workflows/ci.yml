@@ -16,6 +16,8 @@ jobs:
         run: python3 -m unittest discover -s otel/check/tests -v
       - name: Collector 設定靜態檢查
         run: python3 -m unittest discover -s otel/collector/tests -v
+      - name: 觀測儀表板產生器
+        run: python3 -m unittest discover -s otel/dashboard/tests -v
 
   ansible-facts:
     runs-on: ubuntu-latest
@@ -41,6 +43,27 @@ jobs:
             -v "$PWD/otel/collector/config.yaml:/etc/otelcol-contrib/config.yaml:ro" \
             otel/opentelemetry-collector-contrib:0.165.0 \
             validate --config=/etc/otelcol-contrib/config.yaml
+      - name: otelcol-contrib validate（疊上 metrics/ 全部片段）
+        # hostmetrics 的 root_path 要存在，掛一個空目錄充當 /hostfs
+        run: |
+          mkdir -p "$RUNNER_TEMP/hostfs"
+          docker run --rm \
+            -e OPENOBSERVE_OTLP_ENDPOINT=https://o2.example.org/api/demo \
+            -e "OPENOBSERVE_AUTH=Basic ZmFrZTpmYWtl" \
+            -e MODEL_SERVER_METRICS_TARGET=model-server.example.org:8000 \
+            -e DCGM_METRICS_TARGET=gpu.example.org:9400 \
+            -e POSTGRES_METRICS_HOST=db.example.org \
+            -e POSTGRES_METRICS_PORT=5432 \
+            -e POSTGRES_METRICS_USER=monitor \
+            -e POSTGRES_METRICS_PASSWORD=fake \
+            -v "$PWD/otel/collector:/etc/otelcol-contrib:ro" \
+            -v "$RUNNER_TEMP/hostfs:/hostfs:ro" \
+            otel/opentelemetry-collector-contrib:0.165.0 \
+            validate --config=/etc/otelcol-contrib/config.yaml \
+              --config=/etc/otelcol-contrib/metrics/model_server.yaml \
+              --config=/etc/otelcol-contrib/metrics/postgres.yaml \
+              --config=/etc/otelcol-contrib/metrics/host.yaml \
+              --config=/etc/otelcol-contrib/metrics/gpu.yaml
 
   nginx-test:
     runs-on: ubuntu-latest

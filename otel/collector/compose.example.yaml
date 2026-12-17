@@ -12,3 +12,10 @@ services:
       OPENOBSERVE_AUTH: ${OPENOBSERVE_AUTH:?}
       OPENOBSERVE_STREAM: ${OPENOBSERVE_STREAM:-default}
     restart: unless-stopped
+    # 要給觀測儀表板的指標時，疊 metrics/ 的片段（見 otel/README.md「Collector」），例：
+    # command: ["--config=/etc/otelcol-contrib/config.yaml", "--config=/etc/otelcol-contrib/metrics/host.yaml"]
+    # volumes:
+    #   - ./vendor/infra-kit/otel/collector/metrics/host.yaml:/etc/otelcol-contrib/metrics/host.yaml:ro
+    #   - /:/hostfs:ro                                   # host：hostmetrics 讀主機
+    #   - /var/run/docker.sock:/var/run/docker.sock:ro   # host：docker_stats 讀容器；Collector 映像以非 root 執行，可能要 group_add docker 的 gid
+    # hostname: <主機名>                                 # host：不設的話主機名是容器 id

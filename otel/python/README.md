@@ -49,13 +49,21 @@ compose 裡 web 與 worker 共用映像時，各自設 `OTEL_SERVICE_NAME`（`<�
 - 機制：`opentelemetry-instrument` 啟動時 instrumentation-logging 自己裝 handler（`OTEL_PYTHON_LOG_AUTO_INSTRUMENTATION`，預設開，不必設）。它的 handler 預設不帶程式碼位置三欄，少了上面那個變數不會有錯誤訊息，OpenObserve 也查不到那三欄
 - 驗：`check/check_trace.py --log-service <項目>-<服務>`
 
+## Celery：送出端與 worker 都要注入
+
+觀測儀表板的 `queue` 列（`otel/dashboard/README.md`）靠 `opentelemetry-instrumentation-celery` 的兩種 span 算排隊時間：送出任務的服務開 `PRODUCER` span，worker 開 `CONSUMER` span，兩邊都帶 `messaging.message.id`。
+
+- 套件：裝了 celery 時 `opentelemetry-bootstrap` 會列出 `opentelemetry-instrumentation-celery`，確認它在 requirements 裡、釘同一版（`0.66b2`）
+- 送出端（web、API 或任何呼叫 `delay`、`apply_async` 的服務）與 worker 都用 `opentelemetry-instrument` 啟動。只有 worker 注入時，worker 照樣有 span，但沒有送出端可配，儀表板排隊欄顯示「沒有收到數據」，不會有錯誤訊息
+- `OTEL_PYTHON_DISABLED_INSTRUMENTATIONS` 不要含 `celery`
+
 ## 已知要注意的
 
 ### gunicorn 多 worker
 
 - 不必寫 `post_fork` hook：SDK 的批次處理器（`BatchSpanProcessor`、`BatchLogRecordProcessor`）在 fork 後自己重建背景執行緒
 - 不開 `preload_app`：開了之後 app 在 master 匯入，instrumentation 的狀態跟著 fork，行為與上面不同，待 faninsights 驗證前不要用
-- 指標關掉（`OTEL_METRICS_EXPORTER=none`）：本版不收指標，Collector 也沒有 metrics pipeline
+- 指標關掉（`OTEL_METRICS_EXPORTER=none`）：應用端不送指標。儀表板要的指標由 Collector 的 `collector/metrics/` 片段直接去抓，不經應用
 
 ### 框架已內建 OTel 中介層
 

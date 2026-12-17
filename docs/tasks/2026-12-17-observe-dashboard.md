@@ -30,12 +30,13 @@ authorized: 「可以」（2026-12-17，使用者對協調 mini-16 (3)；回「�
 
 | 列 | 內容 | 數據來源（不改應用程式） |
 |---|---|---|
-| 背景任務時間拆解 | 依任務名：排隊時間（Celery 送出 span 到開始執行 span）、執行時間；p50、p90 | Celery 自動注入的 producer 與 consumer span |
+| 背景任務時間拆解 | 依任務名：排隊時間（送出 span 到開始處理 span）、執行時間；p50、p90 | OpenTelemetry messaging 語意慣例的 producer 與 consumer span（Celery 是其中一個來源） |
 | 模型服務 | 依模型：執行中、等待中的請求數；排隊時間、第一個字的時間 p90 | vLLM `/metrics` |
 | 資料庫 | 連線數（佔上限的比例）、每秒新開連線、交易數 | PostgreSQL 指標 |
 | 各服務資源 | 每個容器或服務的 CPU、記憶體；GPU 使用率 | 主機與容器指標、DCGM |
 
 2. 服務名、模型名、資料庫名用儀表板變數，項目匯入時帶自己的值；範本裡不寫任何項目名
+2bis. 每一列是否出現由項目匯入時給的「資料來源清單」決定（單位是資料來源，不是單一指標），不由有沒有數據決定：清單沒有 → 該列不產生；清單有但收不到數據 → 標示「沒有收到數據」，不得算成 0、不得自動隱藏。README 列每個來源名、產生哪些面板、要先接好什麼、預設值
 3. 加值列（選配）：有用 agent-kit 的項目，多一列「節點內拆解」，讀 agent-kit README 列的 span 屬性。agent-kit 那邊的單（`backend-ak-node-observe-fields`）還在做，這列等它的屬性名在 agent-kit main 定下來再加；沒定就先不做、在進度寫明
 4. README：怎麼匯入、每一列回答什麼問題、每列要項目先接好什麼（例：要抓模型服務 `/metrics` 才有第二列）
 
@@ -61,7 +62,7 @@ authorized: 「可以」（2026-12-17，使用者對協調 mini-16 (3)；回「�
 
 1. 測試：範本每個面板的查詢只引用 README 列出的指標名、屬性名與儀表板變數；引用一個沒列的名字就紅。會紅：範本與 README 不同步
 2. 測試：範本裡沒有寫死的服務名、模型名（全部是變數）。會紅：留了範例項目名
-3. 第一列的排隊時間：用一組假的 producer、consumer span（已知相差 2 秒）跑步 0 選定的算法，得到 2 秒。會紅：拿 consumer span 長度代替
+3. 第一列的排隊時間，三組假資料（messaging 屬性）跑步 0 選定的算法：來源清單沒有 queue → 列不出現；有 queue 且有 producer、consumer span（相差 2 秒）→ 排隊 2 秒；有 queue 但沒有 producer span → 顯示沒有收到數據，不是 0。會紅：拿 consumer span 長度代替，或缺送出端算成 0
 4. Collector 片段過 `otelcol validate`（或範本既有的設定檢查）
 5. 測試綠、`pre-commit run --all-files` 綠
 
@@ -74,3 +75,20 @@ authorized: 「可以」（2026-12-17，使用者對協調 mini-16 (3)；回「�
 
 ## 進度
 - 18:21 session-window：派出 backend-ik-observe-dashboard
+- 18:30 backend-ik-observe-dashboard：開工；載 infra-kit-expert
+- 18:30 backend-ik-observe-dashboard：協調調整範圍，已同步「這一步要改」與驗收 3：第一列改認 messaging 語意慣例的 producer／consumer span，不綁 Celery；列是否出現改由匯入時的資料來源清單決定，宣告了但收不到顯示「沒有收到數據」
+- 18:30 backend-ik-observe-dashboard：暫定：來源名定為 queue、model_server、postgres、host、gpu，預設全部不產生，產生器沒給來源就結束碼 2（理由：不宣告就不產生，跟協調的決定一致；要改名只動產生器與 README）
+- 18:30 backend-ik-observe-dashboard：加值列（agent-kit 節點內拆解）先不做：agent-kit main 上 backend-ak-node-observe-fields 只派出、屬性名還沒定
+
+### 步 0
+
+查的對象：Collector 範本 `otel/collector/config.yaml`、`opentelemetry-instrumentation-celery==0.66b2` 原始碼、OpenTelemetry semantic-conventions 的 messaging registry、OpenObserve 原始碼（traces 與 metrics 的寫入、dashboard version 8 結構；v1.1.2 tag 確認有 v8）、Collector contrib v0.165.0 的 receiver metadata。
+
+| 列 | 現在收到了嗎 | 名字（OpenObserve 裡） | 查法 |
+|---|---|---|---|
+| 佇列 | traces pipeline 已收；Celery instrumentation 在 bootstrap 清單內。送出端開 kind PRODUCER `apply_async/<任務>`、worker 開 kind CONSUMER `run/<任務>`，兩邊都帶 `messaging.message.id`；不帶 `messaging.operation.type` | `span_kind` 存 OTLP 列舉值字串（'4' PRODUCER、'5' CONSUMER）、`start_time` 奈秒、`duration` 微秒、`messaging_message_id`、`operation_name`、`service_name` | SQL：依 `messaging_message_id` 分組、條件聚合（處理端 start − 送出端 start），外層 `approx_percentile_cont`。不用 JOIN、不用 Collector：spanmetrics 只算單一 span 長度，Collector 沒有跨 span 相減的元件 |
+| 模型服務 | 沒收（Collector 沒有 metrics pipeline） | `vllm:num_requests_running`、`vllm:num_requests_waiting`、`vllm:request_queue_time_seconds_bucket`、`vllm:time_to_first_token_seconds_bucket`，標籤 `model_name`（stream 名保留冒號） | PromQL；補 `collector/metrics/model_server.yaml` |
+| 資料庫 | 沒收 | postgresql receiver：`postgresql_backends`、`postgresql_connection_max`、`postgresql_commits`、`postgresql_rollbacks`，標籤 `db_namespace`。receiver 沒有「新開連線」，用 sqlquery 讀 `pg_stat_database.sessions` 成 `ik_postgresql_sessions` | PromQL；補 `collector/metrics/postgres.yaml` |
+| 各服務資源 | 沒收 | docker_stats：`container_cpu_utilization`、`container_memory_usage_total`、標籤 `container_name`；hostmetrics：`system_cpu_utilization`、`system_memory_utilization`（預設關，片段打開）、resourcedetection 的 `host_name`；DCGM：`dcgm_fi_dev_gpu_util` | PromQL；補 `collector/metrics/host.yaml`、`gpu.yaml` |
+
+OpenObserve 的子查詢與條件聚合沒有實際跑過（不另起 OpenObserve）；在 sqlite 跑同一段 SQL 驗算法，README「驗證範圍」寫明待第一個項目匯入回報。
