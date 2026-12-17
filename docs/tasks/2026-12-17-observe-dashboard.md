@@ -92,3 +92,4 @@ authorized: 「可以」（2026-12-17，使用者對協調 mini-16 (3)；回「�
 | 各服務資源 | 沒收 | docker_stats：`container_cpu_utilization`、`container_memory_usage_total`、標籤 `container_name`；hostmetrics：`system_cpu_utilization`、`system_memory_utilization`（預設關，片段打開）、resourcedetection 的 `host_name`；DCGM：`dcgm_fi_dev_gpu_util` | PromQL；補 `collector/metrics/host.yaml`、`gpu.yaml` |
 
 OpenObserve 的子查詢與條件聚合沒有實際跑過（不另起 OpenObserve）；在 sqlite 跑同一段 SQL 驗算法，README「驗證範圍」寫明待第一個項目匯入回報。
+- 18:30 backend-ik-observe-dashboard：完成 @ 1c43a46；dashboard、collector、check 單元測試綠，otelcol validate（疊四個片段）本機 docker 過，pre-commit 綠；風險低，未開 diff 審查子代理
