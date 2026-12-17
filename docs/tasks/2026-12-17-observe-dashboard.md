@@ -1,10 +1,12 @@
 ---
 type: ticket
-status: dispatched
+status: closed
 session: backend-ik-observe-dashboard
 repo: infra-kit
 maps_to: [賦能]
 dispatched_at: 2026-12-17T18:21:14
+closed_at: 2026-12-17T18:31:40
+closed_sha: 3addffa
 ---
 # 通用觀測儀表板範本：不改程式的基本盤
 
@@ -93,3 +95,4 @@ authorized: 「可以」（2026-12-17，使用者對協調 mini-16 (3)；回「�
 
 OpenObserve 的子查詢與條件聚合沒有實際跑過（不另起 OpenObserve）；在 sqlite 跑同一段 SQL 驗算法，README「驗證範圍」寫明待第一個項目匯入回報。
 - 18:30 backend-ik-observe-dashboard：完成 @ 1c43a46；dashboard、collector、check 單元測試綠，otelcol validate（疊四個片段）本機 docker 過，pre-commit 綠；風險低，未開 diff 審查子代理
+- 18:31 session-window：結案 backend-ik-observe-dashboard @ 3addffa
