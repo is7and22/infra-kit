@@ -62,6 +62,28 @@
 
 `opentelemetry-instrumentation-celery`（`opentelemetry-bootstrap` 在裝了 celery 時會列出）在送出端開 `PRODUCER` span `apply_async/<任務名>`、在 worker 開 `CONSUMER` span `run/<任務名>`，兩邊都帶 `messaging.message.id`（任務 id）。它不帶 `messaging.operation.type`，所以面板認 span kind，不認這個屬性。送出端與 worker 都要用 `opentelemetry-instrument` 啟動，見 [`../python/README.md`](../python/README.md)。
 
+## worker 格數怎麼算
+
+格數是一組 worker 能同時執行的工作數（Celery 的 `--concurrency`，見 `exec-host/celery/README.md`）。依 Little's law（平均同時在處理的筆數 = 每秒進來的筆數 × 每筆停留的時間）：
+
+```
+格數 ≈ 每秒處理量 × 每筆執行時間
+```
+
+兩個數字都從 `queue` 列讀，時間範圍選那組工作的尖峰時段：
+
+| 數字 | 從哪一格讀 |
+|---|---|
+| 每秒處理量 | 「依任務：排隊與執行（秒）」表的「處理筆數」÷ 時間範圍的秒數。同一組 worker 吃的任務要加總 |
+| 每筆執行時間 | 同一張表的「執行 p90」。用 p90 而不是 p50，留出尖峰的餘裕 |
+
+例：尖峰一小時處理 1800 筆（每秒 0.5 筆），執行 p90 是 12 秒，格數約 6。
+
+- 算完再看「排隊 p90」：格數夠的話，排隊時間應該接近 0、不隨時間往上爬。一直往上爬就是格數不夠，或執行時間變長了
+- 執行時間包含等模型的時間。換卡、加卡、換模型或改模型服務的設定之後，執行時間會變，要重算。格數加到超過模型服務的容量，只會把排隊從 worker 移到模型服務裡，看 `model_server` 列的「等待中的請求數」
+- 格數只決定同時執行多少筆，不會讓單筆變快。互動與批次分開成兩組 worker、各自算，批次的尖峰才不會吃掉互動的格子
+- Aegra 的容量是 `WORKER_COUNT` × `N_JOBS_PER_WORKER`（見 `exec-host/aegra/README.md`），算法相同。但 Aegra 不開 `PRODUCER`、`CONSUMER` 這對 span，`queue` 列讀不到它的數字
+
 ## 儀表板變數
 
 全部是文字框，匯入後填。只產生用得到的變數。

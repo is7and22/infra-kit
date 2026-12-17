@@ -26,6 +26,10 @@ description: infra-kit 的技術棧與版本，以及 linter、pre-commit 抓不
 | Go（`endpoint-picker/`） | 1.27.4（`go.mod` 的 `go` 行；CI 的 setup-go 讀它） | `endpoint-picker/go.mod`、`endpoint-picker/test/e2e/Dockerfile` |
 | agentgateway（`endpoint-picker/` 對接與端到端測試） | `ghcr.io/agentgateway/agentgateway:v1.7.0`（tag 要帶 `v`） | `endpoint-picker/test/e2e/run.sh`、`endpoint-picker/README.md` |
 | Go 測試 | 標準庫 `testing`；端到端用 build tag `e2e` | `.github/workflows/ci.yml` |
+| Aegra（`exec-host/aegra/`） | `aegra-api==0.14.0`，相依鎖在 `requirements.lock`（帶 hash） | `exec-host/aegra/requirements.in`、`exec-host/aegra/README.md`「版本」 |
+| Celery（`exec-host/celery/`） | `celery[redis]==5.7.0`，相依鎖在 `requirements.lock`（帶 hash） | `exec-host/celery/requirements.in` |
+| 執行宿主的基底映像 | `python:3.12.16-slim-bookworm` | `exec-host/aegra/Dockerfile`、`exec-host/celery/Dockerfile` |
+| 執行宿主測試用的 PostgreSQL、Redis | `postgres:18.7-alpine`、`redis:8.12.2-alpine` | `exec-host/aegra/test/run.sh`、`exec-host/celery/test/run.sh` |
 
 出處欄只列代表的檔。改版本時用 `git grep -n '<舊版號>'` 找出所有寫到它的地方（README、檔頭註解、測試、CI）一起改，不然 CI 跟 README 寫的指令跑在不同版本上。
 

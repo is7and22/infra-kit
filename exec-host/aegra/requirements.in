@@ -1,0 +1,2 @@
+# Aegra 範本的映像內容。改版本後重產 requirements.lock（指令見 README「升版」）
+aegra-api==0.14.0

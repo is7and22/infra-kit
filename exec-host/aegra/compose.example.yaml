@@ -1,0 +1,33 @@
+# 範例：項目 compose 裡的 Aegra 服務。本 repo 以 submodule 掛在 vendor/infra-kit。
+# PostgreSQL、Redis 用項目既有的，這裡不起；OTel Collector 用 otel/collector/compose.example.yaml 的 otel-collector。
+services:
+  aegra:
+    build:
+      context: ./vendor/infra-kit/exec-host/aegra
+    # 圖要額外套件時改成項目自己的 Dockerfile（FROM 這個映像），見 README「圖要額外套件」
+    image: <項目>-aegra-base:0.14.0
+    environment:
+      # 值放項目的 .env（不進 git），這裡只傳名字
+      DATABASE_URL: ${AEGRA_DATABASE_URL:?}          # postgresql://<帳號>:<密碼>@<主機>:5432/<資料庫>
+      REDIS_BROKER_ENABLED: "true"                   # worker 模式：run 經 Redis 佇列派給 worker，斷線可續
+      REDIS_URL: ${AEGRA_REDIS_URL:?}                # redis://<主機>:6379/<db>
+      WORKER_COUNT: ${AEGRA_WORKER_COUNT:-3}
+      N_JOBS_PER_WORKER: ${AEGRA_JOBS_PER_WORKER:-10}  # 同時跑的 run 上限 = WORKER_COUNT × N_JOBS_PER_WORKER
+      AUTH_TYPE: custom                              # 沒設 auth.path 時 Aegra 自己也拒絕啟動
+      AEGRA_CONFIG: /app/project/aegra.json
+      # OTel：Aegra 內建匯出，不包 opentelemetry-instrument（會重複開 span）
+      OTEL_TARGETS: GENERIC
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318/v1/traces  # 要寫到 /v1/traces
+      OTEL_SERVICE_NAME: <項目>-aegra
+    volumes:
+      # 項目的 aegra.json、圖、驗證模組放同一個目錄，相對路徑從 aegra.json 所在目錄算
+      - ./agents:/app/project:ro
+    ports:
+      - "127.0.0.1:2026:2026"                        # 對外由 nginx 轉；不要直接開 0.0.0.0
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:2026/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped

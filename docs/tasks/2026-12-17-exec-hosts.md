@@ -72,3 +72,20 @@ authorized: 「先寫代碼.明天透過跳板可以呼叫〔客戶〕正式環�
 
 ## 進度
 - 20:42 session-window：派出 backend-ik-exec-hosts
+- 20:58 backend-ik-exec-hosts：步 0 完成（下段），範本與測試寫完，本機測試綠；待 pre-commit、diff 審查
+
+### 步 0：Aegra 評估（版本 0.14.0；查原始碼 tag v0.14.0 與 GitHub release、advisory）
+
+1. 分佇列、優先序：**不支援**。所有 run 進同一個 Redis list（`WORKER_QUEUE_KEY`，預設 `aegra:jobs`），`worker_executor.submit` 一律 `RPUSH` 到這個 key，worker `BLPOP` 同一個 key；整個 `aegra_api` 原始碼沒有 priority 相關設定。`docs/feature-support.mdx` 只寫「Worker job queue：Redis BLPOP with configurable worker count and concurrency」。互動與批次要分開時，批次走 Celery
+2. 佇列上限、滿了拒收：**沒有**。`submit` 直接 `RPUSH`，不檢查長度；容量 `WORKER_COUNT × N_JOBS_PER_WORKER`（`docs/guides/worker-architecture.mdx`），超過的 run 在 list 排隊、停在 `pending`，沒有錯誤訊息。`docs/feature-support.mdx` 的 Rate limiting 標「Not yet planned」。唯一的拒收是同一 thread 的 `multitask_strategy=reject`，那是 thread 層級
+3. 版本：最新 0.14.0（PyPI，2026-12-15）。0.10.0（2026-08-12）到 0.14.0 共 14 版；破壞性變更：0.12.0（release notes「What can break」：驗證載不到不啟動、v2 指令的 auth 行為）、0.13.0（GHSA-vx9f-3h24-rhvv：驗證設定錯改為不啟動）、0.14.0（4 條 `!` PR：#605、#769、#806、#815）。約每 2 週一版、近三個月幾乎每版都有不相容處。範本釘 `aegra-api==0.14.0`，相依用 `uv pip compile --generate-hashes` 鎖成 `requirements.lock`（aegra-api 本身的相依是 `>=` 範圍，不鎖會漂）
+4. 驗證模組載入失敗：**現版會拒絕啟動**。0.12.0 修 GHSA-9m3w-47v5-v54c（`auth_middleware._load_from_path` 載不到丟 `AuthLoadError`，在 lifespan 的 `get_auth_backend()` 讓 uvicorn「Application startup failed」）；0.13.0 起 `AUTH_TYPE=custom` 而沒有 `auth.path` 也拒絕。實測 0.14.0 繞過範本 preflight：檔不存在 → 結束碼 3；custom 無 path → 結束碼 3；**`AUTH_TYPE=noop`（預設）且無 `auth.path` → 照常啟動，無憑證 `POST /threads` 得 200**。範本 preflight 三種都以結束碼 2 擋，埠不開
+5. 離線、不靠 Kubernetes、接既有 PostgreSQL 與 Redis：可以。PyPI 與 GitHub release 有 `aegra_api-0.14.0-py3-none-any.whl`；相依含平台 wheel（asyncpg、psycopg-binary、hiredis），要在同平台 `pip download`。官方沒有發布映像（`docs/guides/deployment.mdx` 範例是 `your-registry/your-agent`），範本自建映像，離線用 `docker save`/`load`。部署指南的 Docker 與 PaaS 段不需要 Kubernetes。PostgreSQL 用 `DATABASE_URL`，Redis 用 `REDIS_URL` + `REDIS_BROKER_ENABLED=true`（`settings.py`）。migration 不需要 pgvector 擴充（alembic 沒有 vector）
+6. OpenTelemetry：Aegra 內建，`OTEL_TARGETS=GENERIC` + `OTEL_EXPORTER_OTLP_ENDPOINT`（`docs/guides/observability.mdx`）。`observability/targets/otlp.py` 用 HTTP 的 `OTLPSpanExporter(endpoint=...)`，值原樣傳入，要寫到 `/v1/traces`：`http://otel-collector:4318/v1/traces`。只送 trace；trace id 由 run id 推出（`OTEL_TRACE_ID_FROM_RUN_ID`）。原始碼沒用 `SpanKind`，觀測儀表板的 `queue` 列算不到 Aegra 的排隊
+
+### 暫定
+
+- 暫定：preflight 也擋「完全沒設 auth.path」，要放行得明設 `AEGRA_ALLOW_NO_AUTH=true`（Aegra 預設 noop 時會無驗證啟動，單子的風險行指的就是 API 誰都能呼叫；放寬只要改一個環境變數）
+- 暫定：Celery 預設 `--pool=threads`、`--prefetch-multiplier 1`（目標工作多半是等模型的 I/O；prefork 的 OTel 在 `otel/python` 標待驗證；prefetch 1 讓長工作不壓住其他格）
+- 暫定：項目 CLAUDE.md 路徑表與測試表、infra-kit-expert 技術棧表加 `exec-host/` 列（沒列的話之後改這目錄不會載 skill）
+- 發現：Aegra 0.14.0 呼叫 `@auth.authenticate` 只傳 headers dict 一個位置參數，照 LangGraph 文件寫 `authorization: str | None` 會一直失敗；已寫進 README

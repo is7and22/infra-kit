@@ -1,0 +1,9 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "echo": "./graph.py:graph"
+  },
+  "auth": {
+    "path": "./auth.py:auth"
+  }
+}
