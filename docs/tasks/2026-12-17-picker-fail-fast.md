@@ -1,9 +1,10 @@
 ---
 type: ticket
-status: open
+status: dispatched
 session: backend-ik-picker-fail-fast
 repo: infra-kit
 maps_to: [賦能]
+dispatched_at: 2026-12-17T21:27:29
 ---
 # picker：生成式實例全部摘除時立即回 503，不走退路；exec-host 兩份 README 標角色
 
@@ -66,3 +67,4 @@ authorized: 「要」（2026-12-17，使用者對協調 mini-16 (3)；回「全�
 （結案時照 dev-checks ticket-format 填）
 
 ## 進度
+- 21:27 session-window：派出 backend-ik-picker-fail-fast
