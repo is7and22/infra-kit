@@ -1,9 +1,10 @@
 ---
 type: ticket
-status: open
+status: dispatched
 session: backend-ik-exec-hosts
 repo: infra-kit
 maps_to: [賦能]
+dispatched_at: 2026-12-17T20:42:46
 ---
 # 執行宿主的部署範本：Aegra（跑 LangGraph 圖）與 Celery worker（跑背景工作）
 
@@ -70,3 +71,4 @@ authorized: 「先寫代碼.明天透過跳板可以呼叫市府正式環境的g
 （結案時照 dev-checks ticket-format 填）
 
 ## 進度
+- 20:42 session-window：派出 backend-ik-exec-hosts
