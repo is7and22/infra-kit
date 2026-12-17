@@ -1,9 +1,10 @@
 ---
 type: ticket
-status: open
+status: dispatched
 session: backend-ik-picker-scenarios
 repo: infra-kit
 maps_to: [賦能]
+dispatched_at: 2026-12-17T21:07:49
 ---
 # 情境劇本：用假 vLLM（inference-sim）加 agentgateway 與 picker，重複跑各種負載與故障
 
@@ -78,3 +79,4 @@ picker、agent-kit 的超載與時限，現在只有單元測試和假上游。�
 （結案時照 dev-checks ticket-format 填）
 
 ## 進度
+- 21:07 session-window：派出 backend-ik-picker-scenarios
