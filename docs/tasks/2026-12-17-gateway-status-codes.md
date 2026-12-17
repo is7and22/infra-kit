@@ -1,10 +1,12 @@
 ---
 type: ticket
-status: dispatched
+status: closed
 session: backend-ik-status-codes
 repo: infra-kit
 maps_to: [賦能]
 dispatched_at: 2026-12-17T21:38:51
+closed_at: 2026-12-17T21:51:29
+closed_sha: e4f8283
 ---
 # 推論閘道的回應碼：每個碼的意義與呼叫端怎麼處理，集中成一張表
 
@@ -73,3 +75,4 @@ authorized: 「文件裏面要說明每個狀態代碼的意義和說理」（20
   - 驗收：`go test ./...` 綠；`scenarios/run.sh run all` 12 個情境全過（disconnect 照已知限制）；`test/e2e/run.sh` 綠；`pre-commit run --all-files` 綠
   - diff 審查：風險低，依規定不開子代理
   - 給 agent-kit 核對：vLLM 那幾列的 `error.type` 字樣是 inference-sim v1.1.0 的，實機 vLLM 還沒對過；分法不靠這些字樣（不是 picker、也不是閘道回的，就當 vLLM 回的）
+- 21:51 session-window：結案 backend-ik-status-codes @ e4f8283
