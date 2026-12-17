@@ -1,0 +1,6 @@
+# 只有一個滿：快的那個
+model: m
+port: 8000
+max-num-seqs: 8
+time-to-first-token: 50ms
+inter-token-latency: 5ms

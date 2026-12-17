@@ -1,0 +1,6 @@
+# 模型很慢：首字 30 秒
+model: m
+port: 8000
+max-num-seqs: 8
+time-to-first-token: 30s
+inter-token-latency: 10ms

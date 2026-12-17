@@ -1,0 +1,7 @@
+# 模型出錯：每筆都注入 server_error（sim 回 503，不進排隊）
+model: m
+port: 8000
+max-num-seqs: 8
+time-to-first-token: 50ms
+failure-injection-rate: 100
+failure-types: [server_error]

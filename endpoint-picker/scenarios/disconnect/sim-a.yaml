@@ -1,0 +1,5 @@
+# 斷線：首字立即、每字 100 ms，100 字約 10 秒
+model: m
+port: 8000
+max-num-seqs: 8
+inter-token-latency: 100ms

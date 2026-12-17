@@ -199,6 +199,7 @@ OTel：每次決策一個 span `endpoint_picker.pick`，從請求的 `traceparen
 ```sh
 cd endpoint-picker && go vet ./... && go test ./...   # 單元測試，只要 Go
 ./endpoint-picker/test/e2e/run.sh                      # 端到端，要 Go 與 Docker
+./endpoint-picker/scenarios/run.sh run all             # 情境劇本（假 vLLM 用 inference-sim），要 Go 與 Docker
 ```
 
 | 測試 | 守什麼 |
@@ -206,6 +207,7 @@ cd endpoint-picker && go vet ./... && go test ./...   # 單元測試，只要 Go
 | `internal/picker` | 評分、鄰居、送出筆數、會話黏著、一致性雜湊、健康摘除與恢復、讀不到指標、退路三種情況 |
 | `internal/extproc` | 目的地標頭、body 逐塊原樣回送、trailers 回覆、span 屬性與 trace 接續、panic 時走退路；飽和判斷用真的 picker 跑：全部滿才丟、只丟 `sheddable`、讀不到指標不判飽和、標頭優先於呼叫來源對應、沒設門檻不丟 |
 | `internal/config`、`internal/metrics`、`internal/gwconfig` | 未知欄位報錯、範例設定可載入、指標加總與缺指標報錯、產出的閘道設定 |
+| `scenarios/run.sh` | 用 llm-d inference-sim v1.1.0 造負載與故障，經真的 agentgateway 與 picker：全部飽和、只有一個滿、模型很慢、模型出錯、一個實例掛掉、優先序來源、斷線（已知限制，只記錄）。`up <情境>` 起好後停住，給消費端打。見 [`scenarios/README.md`](scenarios/README.md)；判定程式的單元測試在 `go test ./...` 內 |
 | `test/e2e/run.sh` | agentgateway v1.7.0 + picker + 4 個假 vLLM（兩個同 IP 不同連接埠）：產出的閘道設定通過 `--validate-only`；請求送到 picker 選的實例；串流逐塊與直連一致；全部 `/metrics` 回 500 時走退路；飽和時 `sheddable` 經閘道得 429 與 `Retry-After`、上游沒收到，`critical`、`standard` 照轉發，`/status`、`/metrics` 的丟棄計數；量呼叫端斷線後上游多久關閉（只記錄）；停掉 picker 回 500、重啟後恢復 |
 
 ## 已知限制

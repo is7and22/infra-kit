@@ -1,0 +1,6 @@
+# 優先序來源：同全部飽和
+model: m
+port: 8000
+max-num-seqs: 1
+time-to-first-token: 2s
+inter-token-latency: 10ms

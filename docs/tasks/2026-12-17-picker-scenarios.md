@@ -80,3 +80,33 @@ picker、agent-kit 的超載與時限，現在只有單元測試和假上游。�
 
 ## 進度
 - 21:07 session-window：派出 backend-ik-picker-scenarios
+- 21:08 backend-ik-picker-scenarios：開工，載 infra-kit-expert；先做步 0（inference-sim 最新 v1.1.0）
+
+### 步 0
+
+1. 版本與參數：釘 `ghcr.io/llm-d/llm-d-inference-sim:v1.1.0`（2026-12-03 發布，目前最新；有 arm64 與 amd64）。v1.1.0 `docs/configuration.md`：首字時間 `time-to-first-token`、每字間隔 `inter-token-latency`（Go duration，例 `1500ms`）；錯誤注入 `failure-injection-rate`（0–100）與 `failure-types`（`rate_limit`、`invalid_api_key`、`context_length`、`server_error`、`invalid_request`、`model_not_found`）；同時執行上限 `max-num-seqs`（預設 5）、排隊上限 `max-waiting-queue-length`（預設 1000，滿了回 429 `waiting requests queue is full`，實測）。可用 `--config <yaml>` 一次給（實測），以上延遲與錯誤注入也能用 `POST /admin/config` 執行中改（`docs/api.md`）。請求帶 `ignore_eos: true` 才會生滿 `max_tokens`，否則長度隨機（實測）
+2. 指標會不會變（實測 v1.1.0）：`max-num-seqs 1`、首字 3 秒、同時 4 筆時 `vllm:num_requests_running` 1、`vllm:num_requests_waiting` 3，做完回 0。`vllm:kv_cache_usage_perc` 不開 `--enable-kvcache` 時恆為 0（指標照樣輸出，picker 讀得到）；開了（要設環境變數 `POD_IP`，`docs/kv-cache.md`）且提示夠長才會動，200 字提示時 0.1875；提示短於一個 block 時仍是 0。情境不用 KV cache 門檻，不開
+3. 錯誤注入不進排隊：`pkg/simulator/simulator.go` `HandleRequest` 先判 `shouldInjectFailure` 就回錯，排隊（`addRequestToQueue`）在其後。實測 100% `server_error`、首字 3 秒時，同時 3 筆約 2 ms 回 503，`running`、`waiting` 都是 0。`server_error` 回的是 503（body `The server is overloaded or not ready yet.`），不是 500
+4. 離線要先備的映像：`ghcr.io/llm-d/llm-d-inference-sim:v1.1.0`、`ghcr.io/agentgateway/agentgateway:v1.7.0`、建 picker 用的 `golang:1.27.4-alpine` 與 `alpine:3.22.2`（`test/e2e/Dockerfile`），另要 Go 模組快取（`go mod download`）。不用 `--render-url` 時 sim 用內建分詞器，不連 HuggingFace（README「Tokenization」）
+- 另：直連 sim 時用戶端斷線，sim 約 1 秒內中止該請求（`running` 回 0，實測），斷線情境拿它當對照
+- 21:12 backend-ik-picker-scenarios：步 0 完成（上段）；開始寫 compose、情境與判定程式
+- 21:24 backend-ik-picker-scenarios：完成。新增 `endpoint-picker/scenarios/`（compose、7 個情境目錄、`run.sh`、判定程式 `check/` 與單元測試、README），`endpoint-picker/README.md`「測試」加一列；picker 程式沒改
+
+### 驗收
+
+1. `run.sh run all`（exit 0）：
+   - saturated 過：送前 picker saturated=true，兩個 sim 都是 running 1、waiting 2；sheddable 429 `Retry-After=2`；critical、standard 7.3 秒串流完成
+   - one-full 過：送前 sim-a full、sim-b 不滿、不判飽和；10 筆 sheddable 全完成，sim-a 0、sim-b 10
+   - slow 過：呼叫端 5 秒時限，5.0 秒逾時
+   - error 過：6 筆都是 sim 回的 503；saturated=false、shed.sheddable=0、sim 排隊 0
+   - instance-down 過：停 sim-b 後 3.6 秒 /status 不健康，10 筆全到 sim-a；兩個都停 saturated=false、any_scored=false，sheddable 沒得 429（閘道連不上已停容器，等到 5 秒時限，沒回 503，README 已寫）
+   - priority-source 過：只帶 `x-caller: batch-job` 得 429；加 critical 完成；不帶完成
+   - disconnect 已知限制：直連斷線 0.7 秒中止；經閘道 10.1 秒（生成到結束）才不再執行
+2. 改錯一次，全部轉紅：saturated 門檻 1→5（送前沒飽和、sheddable 得 200）；one-full sim-a 延遲改成同 sim-b（送前沒滿、sim-b 只收 4/10）；slow 首字 30s→1s（200 沒逾時）；error 注入改 rate_limit（得 429 不是 5xx）；instance-down 不停 sim-b（仍健康、sim-a 只收 6）；priority-source 拿掉 source_header 與 source_priority（只帶來源得 200）；disconnect 經閘道量測改成直連（印「結果改變」、摘要另列）、對照組改經閘道（對照失效，不過）。判定的單元測試對每條判定各有改錯的觀測值
+3. `run.sh up 全部飽和` 後 curl 帶 `x-inference-priority: sheddable` 得 `429`、`retry-after: 2`；critical 得 200。`up` 的飽和用 sim 的 fake-metrics 固定排隊數（README 寫明；`run` 判定是真的墊請求）
+4. 步 0 見上段
+5. `go vet ./...`、`go vet -tags e2e ./...`、`go test -race -count=1 ./...`、gofmt 綠；`pre-commit run --all-files` 綠
+- 暫定：`up saturated` / `up priority-source` 用 sim fake-metrics 讓飽和持續（理由：真的墊負載只維持幾秒，消費端來不及打；只影響 up，不影響 run 判定）
+- 暫定：picker 映像沿用 `test/e2e/Dockerfile`（理由：同樣兩個執行檔，不另維護一份）
+- diff 審查：低風險單，第四章只要求中、高級，未開子代理
+- 對外 README 跑 zh-deslop：破折號 0、長句 0、贅語 0，不用改

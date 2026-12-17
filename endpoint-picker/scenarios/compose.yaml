@@ -1,0 +1,37 @@
+# 情境環境：兩個假 vLLM（llm-d inference-sim）+ agentgateway + endpoint-picker。
+# 由 run.sh 起；SCENARIO 決定讀哪個情境目錄的設定，GATEWAY_CONFIG 是 run.sh 用
+# `endpoint-picker gateway-config` 從該情境的 picker.yaml 產出的閘道設定。
+# 192.0.2.0/24 是文件保留段；閘道 validated 模式要 IP，所以固定位址。
+services:
+  sim-a:
+    image: ghcr.io/llm-d/llm-d-inference-sim:v1.1.0
+    command: ["--config", "/sim.yaml"]
+    volumes: ["./${SCENARIO:?}/sim-a.yaml:/sim.yaml:ro"]
+    networks: {scn: {ipv4_address: 192.0.2.11}}
+    ports: ["127.0.0.1:${SIM_A_PORT:-18111}:8000"]
+  sim-b:
+    image: ghcr.io/llm-d/llm-d-inference-sim:v1.1.0
+    command: ["--config", "/sim.yaml"]
+    volumes: ["./${SCENARIO:?}/sim-b.yaml:/sim.yaml:ro"]
+    networks: {scn: {ipv4_address: 192.0.2.12}}
+    ports: ["127.0.0.1:${SIM_B_PORT:-18112}:8000"]
+  gateway:
+    image: ghcr.io/agentgateway/agentgateway:v1.7.0
+    command: ["-f", "/gateway.yaml"]
+    volumes: ["${GATEWAY_CONFIG:?}:/gateway.yaml:ro"]
+    networks: {scn: {ipv4_address: 192.0.2.2}}
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-18180}:8080"   # 閘道（OpenAI 相容端點）
+      - "127.0.0.1:${STATUS_PORT:-18193}:9003"    # picker 的 /status（picker 跑在閘道的網路命名空間）
+  # 跟正式擺法一樣：picker 與閘道同一個網路命名空間，閘道走 127.0.0.1:9002 連 picker。
+  picker:
+    image: ${PICKER_IMAGE:?}
+    pull_policy: never
+    command: ["endpoint-picker", "serve", "--config", "/picker.yaml"]
+    network_mode: service:gateway
+    volumes: ["./${SCENARIO:?}/picker.yaml:/picker.yaml:ro"]
+    depends_on: [gateway]
+networks:
+  scn:
+    ipam:
+      config: [{subnet: 192.0.2.0/24}]
