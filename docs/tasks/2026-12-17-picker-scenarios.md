@@ -1,10 +1,12 @@
 ---
 type: ticket
-status: dispatched
+status: closed
 session: backend-ik-picker-scenarios
 repo: infra-kit
 maps_to: [賦能]
 dispatched_at: 2026-12-17T21:07:49
+closed_at: 2026-12-17T21:24:55
+closed_sha: d714759
 ---
 # 情境劇本：用假 vLLM（inference-sim）加 agentgateway 與 picker，重複跑各種負載與故障
 
@@ -111,3 +113,4 @@ picker、agent-kit 的超載與時限，現在只有單元測試和假上游。�
 - diff 審查：低風險單，第四章只要求中、高級，未開子代理
 - 對外 README 跑 zh-deslop：破折號 0、長句 0、贅語 0，不用改
 - 21:24 backend-ik-picker-scenarios：協調決定，endpoint-picker README「已知限制」的退路一條照實測改寫（兩個實例都停時閘道不回 503，掛到呼叫端時限），指向一個實例掛掉情境；picker 行為不改
+- 21:24 session-window：結案 backend-ik-picker-scenarios @ d714759
