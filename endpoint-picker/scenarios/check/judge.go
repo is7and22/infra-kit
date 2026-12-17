@@ -5,6 +5,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -16,13 +17,14 @@ const simErrorBody = "The server is overloaded or not ready yet."
 
 // reply 是一筆經閘道或直連的請求結果。
 type reply struct {
-	Status     int
-	RetryAfter string
-	Done       bool // 串流收到 data: [DONE]
-	Body       string
-	Err        string // 用戶端錯誤（逾時、連線失敗）
-	Timeout    bool   // 用戶端時限到
-	Elapsed    time.Duration
+	Status      int
+	RetryAfter  string
+	ContentType string
+	Done        bool // 串流收到 data: [DONE]
+	Body        string
+	Err         string // 用戶端錯誤（逾時、連線失敗）
+	Timeout     bool   // 用戶端時限到
+	Elapsed     time.Duration
 }
 
 func (r reply) String() string {
@@ -39,9 +41,76 @@ func (r reply) String() string {
 	return fmt.Sprintf("%s（%.1f 秒）", s, r.Elapsed.Seconds())
 }
 
+// 呼叫端收到的結果分成這幾類，分法與 ../README.md「回應碼」一節的表相同。
+const (
+	kindDone        = "完成"
+	kindCutOff      = "串流中途斷"
+	kindTimeout     = "呼叫端時限到"
+	kindShed        = "picker 飽和丟棄"
+	kindAllRemoved  = "picker 全部摘除"
+	kindNoBackend   = "閘道位址對不上"
+	kindRefused     = "閘道連不上實例"
+	kindExtProc     = "閘道連不上 picker"
+	kindGWTimeout   = "閘道逾時"
+	kindNoRoute     = "閘道沒有這個路徑"
+	kindUpstream    = "vLLM 回的錯"
+	kindUnclassable = "分不出"
+)
+
+// classify 只用呼叫端看得到的東西分類：狀態碼、Retry-After、body。
+// picker 回的是 JSON、帶 Retry-After，error.type 是 overloaded 或 unavailable；
+// 閘道自己回的是 text/plain 的固定字串；其餘非 2xx 是上游（vLLM）回的，閘道原樣送回。
+func classify(r reply) string {
+	if r.Err != "" {
+		if r.Timeout {
+			return kindTimeout
+		}
+		return kindUnclassable
+	}
+	if r.Status == 200 {
+		if r.Done {
+			return kindDone
+		}
+		return kindCutOff
+	}
+	var e struct {
+		Error struct {
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	isJSON := json.Unmarshal([]byte(r.Body), &e) == nil && e.Error.Type != ""
+	if isJSON && r.RetryAfter != "" {
+		switch {
+		case r.Status == 429 && e.Error.Type == "overloaded":
+			return kindShed
+		case r.Status == 503 && e.Error.Type == "unavailable":
+			return kindAllRemoved
+		}
+	}
+	if !isJSON {
+		switch body := strings.TrimSpace(r.Body); {
+		case r.Status == 503 && body == "no backends available":
+			return kindNoBackend
+		case r.Status == 503 && body == "connection refused":
+			return kindRefused
+		case r.Status == 500 && body == "external processing failed":
+			return kindExtProc
+		case r.Status == 504 && body == "request timeout":
+			return kindGWTimeout
+		case r.Status == 404 && body == "route not found":
+			return kindNoRoute
+		}
+	}
+	if isJSON && r.Status >= 400 {
+		return kindUpstream
+	}
+	return kindUnclassable
+}
+
 func (r reply) completed() bool { return r.Err == "" && r.Status == 200 && r.Done }
 
-func (r reply) shed() bool { return r.Err == "" && r.Status == 429 && r.RetryAfter != "" }
+// shed：picker 飽和丟棄的 429（JSON 的 error.type 是 overloaded，帶 Retry-After），不是 vLLM 回的 429。
+func (r reply) shed() bool { return classify(r) == kindShed }
 
 // metricSum 加總 Prometheus 文字格式裡名稱為 name 的所有樣本；找不到回 false。
 func metricSum(text, name string) (float64, bool) {
@@ -169,8 +238,8 @@ func judgeError(o errorObs) []string {
 		p = append(p, "沒有送出請求")
 	}
 	for i, r := range all {
-		if r.Err != "" || r.Status < 500 || r.Status > 599 || !strings.Contains(r.Body, simErrorBody) {
-			p = append(p, fmt.Sprintf("第 %d 筆應收到 sim 回的 5xx，實得 %s body=%q", i+1, r, r.Body))
+		if r.Err != "" || r.Status < 500 || r.Status > 599 || !strings.Contains(r.Body, simErrorBody) || classify(r) != kindUpstream {
+			p = append(p, fmt.Sprintf("第 %d 筆應收到 sim 回的 5xx（分類「%s」），實得 %s、分類「%s」body=%q", i+1, kindUpstream, r, classify(r), r.Body))
 		}
 	}
 	if o.Saturated {
@@ -202,7 +271,7 @@ type downObs struct {
 const rejectLimit = time.Second
 
 func (r reply) unavailable() bool {
-	return r.Err == "" && r.Status == 503 && r.RetryAfter != "" && r.Elapsed <= rejectLimit
+	return classify(r) == kindAllRemoved && r.Elapsed <= rejectLimit
 }
 
 func judgeDown(o downObs) []string {
@@ -307,4 +376,123 @@ func fmtAbort(d time.Duration) string {
 		return "量測時間內一直在執行"
 	}
 	return fmt.Sprintf("%.1f 秒後不再執行", d.Seconds())
+}
+
+// expectKind 檢查一筆結果的分類；不合時回傳說明。
+func expectKind(what string, r reply, want string) []string {
+	if got := classify(r); got != want {
+		return []string{fmt.Sprintf("%s應分類為「%s」，實得「%s」：%s body=%q", what, want, got, r, r.Body)}
+	}
+	return nil
+}
+
+// 模型回的錯：vLLM（sim）回 4xx，閘道原樣送回；要跟 picker、閘道自己回的分得開。
+type upstreamObs struct {
+	WrongModel  reply // 模型名稱錯
+	TooLong     reply // 提示超過模型長度
+	RateLimit   reply // sim 注入 rate_limit
+	BadKey      reply // sim 注入 invalid_api_key
+	NoRoute     reply // 閘道沒有的路徑
+	ShedBefore  uint64
+	ShedAfter   uint64 // /status 的 shed 加總，vLLM 回 429 不該算進 picker 的丟棄
+	RejectDelta uint64
+}
+
+func judgeUpstream(o upstreamObs) []string {
+	var p []string
+	for _, c := range []struct {
+		what   string
+		r      reply
+		status int
+	}{
+		{"模型名稱錯", o.WrongModel, 404},
+		{"提示太長", o.TooLong, 400},
+		{"vLLM 回 429", o.RateLimit, 429},
+		{"金鑰錯", o.BadKey, 401},
+	} {
+		if c.r.Status != c.status {
+			p = append(p, fmt.Sprintf("%s應得 %d，實得 %s", c.what, c.status, c.r))
+		}
+		p = append(p, expectKind(c.what, c.r, kindUpstream)...)
+		if c.r.RetryAfter != "" {
+			p = append(p, fmt.Sprintf("%s：vLLM 回的錯不該帶 Retry-After（%s）", c.what, c.r.RetryAfter))
+		}
+	}
+	if o.NoRoute.Status != 404 {
+		p = append(p, "閘道沒有的路徑應得 404，實得 "+o.NoRoute.String())
+	}
+	p = append(p, expectKind("閘道沒有的路徑", o.NoRoute, kindNoRoute)...)
+	if o.ShedAfter != o.ShedBefore {
+		p = append(p, fmt.Sprintf("vLLM 回 429 不該算進 picker 的丟棄計數：%d → %d", o.ShedBefore, o.ShedAfter))
+	}
+	if o.RejectDelta != 0 {
+		p = append(p, fmt.Sprintf("vLLM 回錯不該算進 picker 的拒收計數，rejected_all_removed 加 %d", o.RejectDelta))
+	}
+	return p
+}
+
+// 閘道位址對不上：picker 選的位址不在閘道設定的 workloads 裡，閘道回 503，picker 這側看不到錯。
+type mismatchObs struct {
+	Replies      []reply
+	PickerHealth bool   // picker /status 上實例都健康
+	RejectDelta  uint64 // rejected_all_removed 的增量
+}
+
+func judgeMismatch(o mismatchObs) []string {
+	var p []string
+	if len(o.Replies) == 0 {
+		p = append(p, "沒有送出請求")
+	}
+	for i, r := range o.Replies {
+		if r.Status != 503 {
+			p = append(p, fmt.Sprintf("第 %d 筆應得 503，實得 %s", i+1, r))
+		}
+		p = append(p, expectKind(fmt.Sprintf("第 %d 筆", i+1), r, kindNoBackend)...)
+		if r.RetryAfter != "" {
+			p = append(p, fmt.Sprintf("第 %d 筆：閘道自己回的 503 不帶 Retry-After，實得 %s", i+1, r.RetryAfter))
+		}
+	}
+	if !o.PickerHealth {
+		p = append(p, "picker /status 應顯示實例健康（picker 這側看不到錯）")
+	}
+	if o.RejectDelta != 0 {
+		p = append(p, fmt.Sprintf("位址對不上不是全部摘除，rejected_all_removed 不該增加（+%d）", o.RejectDelta))
+	}
+	return p
+}
+
+// 閘道逾時：設了 gateway.request_timeout，上游在時限內沒回標頭，閘道回 504。
+type gwTimeoutObs struct {
+	Timeout time.Duration // gateway.request_timeout
+	Reply   reply
+}
+
+func judgeGWTimeout(o gwTimeoutObs) []string {
+	p := expectKind("上游沒在 request_timeout 內回標頭", o.Reply, kindGWTimeout)
+	if o.Reply.Status != 504 {
+		p = append(p, "應得 504，實得 "+o.Reply.String())
+	}
+	lo, hi := o.Timeout-200*time.Millisecond, o.Timeout+1500*time.Millisecond
+	if o.Reply.Elapsed < lo || o.Reply.Elapsed > hi {
+		p = append(p, fmt.Sprintf("504 應在 %.1f 到 %.1f 秒之間回，實際 %.1f 秒", lo.Seconds(), hi.Seconds(), o.Reply.Elapsed.Seconds()))
+	}
+	return p
+}
+
+// 串流中途斷：已經回了 200 開始串流，上游中途掛掉。呼叫端拿到 200 而且讀 body 沒有錯誤，
+// 只能從沒收到 data: [DONE] 看出來。
+type cutOffObs struct {
+	Limit time.Duration // 呼叫端時限
+	Reply reply
+}
+
+func judgeCutOff(o cutOffObs) []string {
+	p := expectKind("上游中途掛掉的串流", o.Reply, kindCutOff)
+	if o.Reply.Status != 200 || o.Reply.Err != "" {
+		p = append(p, "應得 200 且讀 body 沒有錯誤，實得 "+o.Reply.String())
+	}
+	if o.Reply.Elapsed >= o.Limit {
+		p = append(p, fmt.Sprintf("上游掛掉後應很快結束，不是等到呼叫端時限（%.1f 秒）", o.Reply.Elapsed.Seconds()))
+	}
+	return p
 }

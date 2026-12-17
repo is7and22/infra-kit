@@ -25,12 +25,13 @@ var (
 	gateway = os.Getenv("E2E_GATEWAY")
 	status  = os.Getenv("E2E_STATUS")
 	pickerC = os.Getenv("E2E_PICKER_CONTAINER")
+	u1C     = os.Getenv("E2E_U1_CONTAINER") // u1 與 u1b 兩個行程所在的容器
 	fakes   = map[string]string{}
 	fromRe  = regexp.MustCompile(`"from":"([^"]+)"`)
 )
 
 func setup(t *testing.T) {
-	if gateway == "" || status == "" || pickerC == "" {
+	if gateway == "" || status == "" || pickerC == "" || u1C == "" {
 		t.Skip("要由 run.sh 執行")
 	}
 	for _, kv := range strings.Split(os.Getenv("E2E_FAKES"), ",") {
@@ -127,7 +128,8 @@ func docker(t *testing.T, args ...string) {
 	}
 }
 
-func post(t *testing.T, base string, kv ...string) *http.Response {
+// post 送一筆並讀完 body；回傳回應與 body。
+func post(t *testing.T, base string, kv ...string) (*http.Response, string) {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodPost, base+"/v1/chat/completions",
 		strings.NewReader(`{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
@@ -139,9 +141,9 @@ func post(t *testing.T, base string, kv ...string) *http.Response {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = io.Copy(io.Discard, resp.Body)
+	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	return resp
+	return resp, string(b)
 }
 
 func getBody(t *testing.T, url string) string {
@@ -245,9 +247,13 @@ func TestEndToEnd(t *testing.T) {
 		before := totalRequests(t)
 		for _, h := range [][]string{{"x-inference-priority", "critical"}, {"x-inference-priority", "sheddable"}} {
 			start := time.Now()
-			resp := post(t, gateway, h...)
+			resp, body := post(t, gateway, h...)
 			if el := time.Since(start); resp.StatusCode != 503 || resp.Header.Get("Retry-After") != "2" || el > time.Second {
 				t.Fatalf("%v：預期 1 秒內 503 且 Retry-After 2，實際 HTTP %d、Retry-After %q、%v", h, resp.StatusCode, resp.Header.Get("Retry-After"), el)
+			}
+			// README「回應碼」：picker 的 503 用 body 的 error.type 跟閘道、vLLM 的 503 分開
+			if !strings.Contains(body, `"type":"unavailable"`) {
+				t.Fatalf("%v：503 的 body 應有 \"type\":\"unavailable\"，實際 %q", h, body)
 			}
 		}
 		if after := totalRequests(t); after != before {
@@ -276,16 +282,19 @@ func TestEndToEnd(t *testing.T) {
 		waitPolls()
 		before := totalRequests(t)
 		for _, h := range [][]string{{"x-inference-priority", "sheddable"}, {"x-caller", "batch-job"}} {
-			resp := post(t, gateway, h...)
+			resp, body := post(t, gateway, h...)
 			if resp.StatusCode != 429 || resp.Header.Get("Retry-After") != "2" {
 				t.Fatalf("%v：預期 429 且 Retry-After 2，實際 HTTP %d、Retry-After %q", h, resp.StatusCode, resp.Header.Get("Retry-After"))
+			}
+			if !strings.Contains(body, `"type":"overloaded"`) {
+				t.Fatalf("%v：429 的 body 應有 \"type\":\"overloaded\"，實際 %q", h, body)
 			}
 		}
 		if after := totalRequests(t); after != before {
 			t.Fatalf("429 的請求不應送到上游：上游收到 %d 筆", after-before)
 		}
 		for _, h := range [][]string{{"x-inference-priority", "critical"}, {"x-inference-priority", "standard"}, {"x-caller", "batch-job", "x-inference-priority", "critical"}} {
-			if resp := post(t, gateway, h...); resp.StatusCode != 200 {
+			if resp, _ := post(t, gateway, h...); resp.StatusCode != 200 {
 				t.Fatalf("%v：飽和時應轉發，實際 HTTP %d", h, resp.StatusCode)
 			}
 		}
@@ -305,7 +314,7 @@ func TestEndToEnd(t *testing.T) {
 		}
 		setMetrics(t, allBut("u2"))
 		waitPolls()
-		if resp := post(t, gateway, "x-inference-priority", "sheddable"); resp.StatusCode != 200 {
+		if resp, _ := post(t, gateway, "x-inference-priority", "sheddable"); resp.StatusCode != 200 {
 			t.Fatalf("不飽和後 sheddable 應轉發，實際 HTTP %d", resp.StatusCode)
 		}
 	})
@@ -356,8 +365,8 @@ func TestEndToEnd(t *testing.T) {
 			}
 			start := time.Now()
 			r := chat(t, gateway)
-			if r.status != 500 {
-				t.Fatalf("picker %s 後預期 HTTP 500，實際 %d：%s", how, r.status, r.body)
+			if r.status != 500 || strings.TrimSpace(string(r.body)) != "external processing failed" {
+				t.Fatalf("picker %s 後預期 HTTP 500 與 body「external processing failed」，實際 %d：%q", how, r.status, r.body)
 			}
 			t.Logf("picker %s 後：HTTP %d，花 %.1f ms", how, r.status, float64(time.Since(start).Microseconds())/1000)
 
@@ -372,5 +381,24 @@ func TestEndToEnd(t *testing.T) {
 			t.Logf("picker %s 後重啟：docker start 回來 %.0f ms，到 /readyz 就緒共 %.0f ms，之後請求 HTTP %d（%s）",
 				how, float64(started.Milliseconds()), float64(ready.Milliseconds()), r.status, r.from)
 		}
+	})
+
+	t.Run("實例行程掛了、主機還在時閘道回 503 connection refused", func(t *testing.T) {
+		// u1b 最閒；停掉它的行程（容器與 IP 還在），摘除前 picker 照上一次的指標仍選它
+		setMetrics(t, allBut("u1b"))
+		waitPolls()
+		docker(t, "exec", u1C, "pkill", "-f", "name u1b")
+		defer docker(t, "exec", "-d", u1C, "fake-vllm", "-listen", "0.0.0.0:8001", "-name", "u1b")
+		start := time.Now()
+		resp, body := post(t, gateway)
+		el := time.Since(start)
+		// README「回應碼」：閘道自己回的是 text/plain 固定字串、不帶 Retry-After，跟 picker 的 503 分得開
+		if resp.StatusCode != 503 || strings.TrimSpace(body) != "connection refused" || resp.Header.Get("Retry-After") != "" {
+			t.Fatalf("預期 503、body「connection refused」、不帶 Retry-After，實際 HTTP %d、%q、Retry-After %q", resp.StatusCode, body, resp.Header.Get("Retry-After"))
+		}
+		if el > time.Second {
+			t.Fatalf("連線被拒應立即回，實際 %v", el)
+		}
+		t.Logf("u1b 行程停掉後：HTTP %d %q，花 %.1f ms", resp.StatusCode, strings.TrimSpace(body), float64(el.Microseconds())/1000)
 	})
 }

@@ -52,6 +52,10 @@ func main() {
 		"instance-down":    wrap(instanceDown),
 		"instance-down-rr": wrap(instanceDownRR),
 		"priority-source":  wrap(prioritySource),
+		"upstream-errors":  wrap(upstreamErrors),
+		"mismatch":         wrap(mismatch),
+		"gateway-timeout":  wrap(gatewayTimeout),
+		"cut-off":          wrap(cutOff),
 		"disconnect":       disconnect,
 	}
 	run, ok := scenarios[name]
@@ -100,6 +104,8 @@ type req struct {
 	headers   map[string]string
 	maxTokens int
 	timeout   time.Duration
+	path      string // 不給是 /v1/chat/completions
+	body      string // 不給用 chatBody(maxTokens)
 }
 
 func chatBody(maxTokens int) string {
@@ -115,7 +121,13 @@ func chat(r req) reply {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), r.timeout)
 	defer cancel()
-	hr, _ := http.NewRequestWithContext(ctx, http.MethodPost, r.base+"/v1/chat/completions", strings.NewReader(chatBody(r.maxTokens)))
+	if r.path == "" {
+		r.path = "/v1/chat/completions"
+	}
+	if r.body == "" {
+		r.body = chatBody(r.maxTokens)
+	}
+	hr, _ := http.NewRequestWithContext(ctx, http.MethodPost, r.base+r.path, strings.NewReader(r.body))
 	hr.Header.Set("Content-Type", "application/json")
 	for k, v := range r.headers {
 		hr.Header.Set(k, v)
@@ -126,6 +138,7 @@ func chat(r req) reply {
 	if err == nil {
 		out.Status = resp.StatusCode
 		out.RetryAfter = resp.Header.Get("Retry-After")
+		out.ContentType = resp.Header.Get("Content-Type")
 		var b []byte
 		b, err = io.ReadAll(resp.Body)
 		resp.Body.Close()
@@ -569,4 +582,113 @@ func disconnect() ([]string, string, bool, error) {
 		return p, note, false, errChanged
 	}
 	return p, note, true, nil
+}
+
+// simConfig 改兩個 sim 的設定（inference-sim v1.1.0 的 POST /admin/config）。
+func simConfig(body string) error {
+	for i := range simURL {
+		resp, err := http.Post(*simURL[i]+"/admin/config", "application/json", strings.NewReader(body))
+		if err != nil {
+			return envError{err}
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			return envError{fmt.Errorf("sim-%c /admin/config 回 %d", 'a'+i, resp.StatusCode)}
+		}
+	}
+	return nil
+}
+
+func shedTotal(s pickerStatus) uint64 {
+	var n uint64
+	for _, v := range s.Shed {
+		n += v
+	}
+	return n
+}
+
+// upstreamErrors：vLLM（sim）自己回的 4xx 經閘道原樣送回，跟 picker、閘道自己回的分得開。
+func upstreamErrors() ([]string, error) {
+	var o upstreamObs
+	s0, err := getStatus()
+	if err != nil {
+		return nil, err
+	}
+	o.ShedBefore = shedTotal(s0)
+	o.WrongModel = chat(req{base: *gateway, body: `{"model":"no-such-model","stream":true,"max_tokens":5,"messages":[{"role":"user","content":"hi"}]}`})
+	long := strings.Repeat("word ", 5000) // sim 的模型長度預設 1024
+	o.TooLong = chat(req{base: *gateway, body: `{"model":"m","stream":true,"max_tokens":5,"messages":[{"role":"user","content":"` + long + `"}]}`})
+	if err := simConfig(`{"failure-injection-rate":100,"failure-types":["rate_limit"]}`); err != nil {
+		return nil, err
+	}
+	o.RateLimit = chat(req{base: *gateway, headers: prio("sheddable")})
+	if err := simConfig(`{"failure-injection-rate":100,"failure-types":["invalid_api_key"]}`); err != nil {
+		return nil, err
+	}
+	o.BadKey = chat(req{base: *gateway})
+	if err := simConfig(`{"failure-injection-rate":0}`); err != nil {
+		return nil, err
+	}
+	o.NoRoute = chat(req{base: *gateway, path: "/v1/completions"})
+	s1, err := getStatus()
+	if err != nil {
+		return nil, err
+	}
+	o.ShedAfter, o.RejectDelta = shedTotal(s1), s1.Rejected-s0.Rejected
+	for _, c := range []struct {
+		what string
+		r    reply
+	}{{"模型名稱錯", o.WrongModel}, {"提示太長", o.TooLong}, {"sim 注入 rate_limit", o.RateLimit}, {"sim 注入 invalid_api_key", o.BadKey}, {"閘道沒有的路徑", o.NoRoute}} {
+		logf("%s：%s 分類「%s」body=%.100q", c.what, c.r, classify(c.r), c.r.Body)
+	}
+	return judgeUpstream(o), nil
+}
+
+// mismatch：閘道設定由 gateway-from.yaml 產出（只有 sim-b），picker 設定只有 sim-a。
+// picker 選 sim-a，閘道的 workloads 裡沒有，回 503。
+func mismatch() ([]string, error) {
+	s0, err := getStatus()
+	if err != nil {
+		return nil, err
+	}
+	var o mismatchObs
+	for range 3 {
+		o.Replies = append(o.Replies, chat(req{base: *gateway, timeout: 5 * time.Second}))
+	}
+	s1, err := getStatus()
+	if err != nil {
+		return nil, err
+	}
+	o.PickerHealth = len(s1.Instances) > 0
+	for _, in := range s1.Instances {
+		o.PickerHealth = o.PickerHealth && in.Healthy
+	}
+	o.RejectDelta = s1.Rejected - s0.Rejected
+	for i, r := range o.Replies {
+		logf("第 %d 筆：%s 分類「%s」body=%q", i+1, r, classify(r), r.Body)
+	}
+	logf("picker /status：實例都健康=%v，拒收計數 +%d", o.PickerHealth, o.RejectDelta)
+	return judgeMismatch(o), nil
+}
+
+// gatewayTimeout：兩個 sim 首字 30 秒，閘道 request_timeout 2 秒（gateway-timeout/picker.yaml）。
+func gatewayTimeout() ([]string, error) {
+	o := gwTimeoutObs{Timeout: 2 * time.Second}
+	o.Reply = chat(req{base: *gateway, timeout: 10 * time.Second})
+	logf("request_timeout %.0f 秒：%s 分類「%s」body=%q", o.Timeout.Seconds(), o.Reply, classify(o.Reply), o.Reply.Body)
+	return judgeGWTimeout(o), nil
+}
+
+// cutOff：串流開始約 1 秒後把兩個 sim 都 kill 掉，看呼叫端拿到什麼。
+func cutOff() ([]string, error) {
+	o := cutOffObs{Limit: 15 * time.Second}
+	ch := make(chan reply, 1)
+	go func() { ch <- chat(req{base: *gateway, maxTokens: 100, timeout: o.Limit}) }() // 每字 100 ms，約 10 秒
+	time.Sleep(time.Second)
+	if err := compose("kill", "sim-a", "sim-b"); err != nil {
+		return nil, err
+	}
+	o.Reply = <-ch
+	logf("串流約 1 秒時上游被 kill：%s 分類「%s」讀 body 錯誤=%q", o.Reply, classify(o.Reply), o.Reply.Err)
+	return judgeCutOff(o), nil
 }

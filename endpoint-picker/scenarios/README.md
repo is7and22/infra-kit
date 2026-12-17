@@ -36,7 +36,9 @@
 
 ## 情境
 
-每個情境一個目錄：`picker.yaml`、`sim-a.yaml`、`sim-b.yaml`。判定在 `check/judge.go`，`check/judge_test.go` 對每條判定餵一份改錯的觀測值，確認它會不過。
+每個情境一個目錄：`picker.yaml`、`sim-a.yaml`、`sim-b.yaml`；有 `gateway-from.yaml` 的情境用它產出閘道設定（只有閘道位址對不上用）。判定在 `check/judge.go`，`check/judge_test.go` 對每條判定餵一份改錯的觀測值，確認它會不過。
+
+收到的錯誤是哪一種，用 `check/judge.go` 的 `classify` 判斷，分法跟 [`../README.md`](../README.md)「回應碼」的表相同。
 
 | 情境（目錄） | 怎麼造 | 判定 |
 |---|---|---|
@@ -44,8 +46,12 @@
 | 只有一個滿 `one-full` | sim-a 慢（一次 1 筆、首字 2 秒）、sim-b 快。直連 sim-a 墊 4 筆，等 `/status` 顯示 sim-a 滿，再經閘道每 250 ms 送一筆 `sheddable`，共 10 筆 | 送前只有 sim-a 滿、不判飽和；10 筆都完成；sim-b 收八成以上（用兩個 sim 的 `vllm:request_success_total` 差算） |
 | 模型很慢 `slow` | 兩個 sim 首字 30 秒；呼叫端時限 5 秒 | 4.5 到 6.5 秒間收到逾時 |
 | 模型出錯 `error` | 兩個 sim 每筆注入 `server_error`（sim 回 503，不進排隊）；picker 排隊門檻 1 | 每筆都收到 sim 回的 5xx（看 body 分辨不是閘道自己回的）；`sheddable` 沒被丟、picker 不判飽和、sim 排隊數 0 |
+| 模型回的錯 `upstream-errors` | 兩個 sim 正常。送錯的模型名稱、超過模型長度的提示；再用 `/admin/config` 讓 sim 每筆回 `rate_limit`、`invalid_api_key`；最後打閘道沒有的路徑 `/v1/completions` | 依序得 404、400、429、401，都分類為「vLLM 回的錯」、不帶 `Retry-After`；picker 的丟棄與拒收計數不變；沒有的路徑得閘道的 404 `route not found` |
 | 一個實例掛掉 `instance-down` | 停 sim-b；再停 sim-a；再重啟 sim-a | 停 sim-b 後 `/status` 顯示它不健康，10 筆全到 sim-a 並完成；兩個都停、摘除後不判飽和，`sheddable` 1 秒內得 503 帶 `Retry-After`（不是 429），`/status` 的 `rejected_all_removed` 加 1；重啟 sim-a、`/status` 顯示它健康後下一筆完成 |
 | 一個實例掛掉（round_robin）`instance-down-rr` | 同上的 sim；picker 設 `fallback.when_all_removed: round_robin`。兩個一起停 | 摘除後 `sheddable` 掛到呼叫端 5 秒時限（舊行為），拒收計數不增加 |
+| 閘道位址對不上 `mismatch` | picker 設定只有 sim-a；閘道設定改用 `gateway-from.yaml`（只有 sim-b）產出，模擬只改了 picker 設定、沒重新產出閘道設定 | 每筆得閘道的 503 `no backends available`、不帶 `Retry-After`；picker `/status` 實例健康、拒收計數不變 |
+| 閘道逾時 `gateway-timeout` | 兩個 sim 首字 30 秒；picker 設 `gateway.request_timeout: 2s` | 1.8 到 3.5 秒間得閘道的 504 `request timeout` |
+| 串流中途斷 `cut-off` | 每字 100 ms、生 100 字；串流約 1 秒時 kill 兩個 sim | 得 200、讀 body 沒有錯誤，但沒有 `data: [DONE]`；不等到呼叫端時限 |
 | 優先序來源 `priority-source` | 同全部飽和，加 `source_header: x-caller`、`source_priority: {batch-job: sheddable}` | 只帶 `x-caller: batch-job` 得 429；再帶 `x-inference-priority: critical` 完成；什麼都不帶（`standard`）完成 |
 | 斷線 `disconnect`（已知限制） | 每字 100 ms、生 100 字（約 10 秒）。讀到第一塊就斷線，看 sim 的 `vllm:num_requests_running` 多久回 0。先直連 sim 斷線當對照，再經閘道 | 只記錄。對照組（直連）沒在三分之一生成時間內中止時算不過，因為量法分不出中止與否。經閘道目前不會中止（見 `../README.md`「已知限制」）；中止了就印「結果改變」 |
 

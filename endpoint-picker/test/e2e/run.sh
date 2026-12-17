@@ -3,8 +3,9 @@
 #   0. gateway-config 產出的閘道設定，agentgateway --validate-only 要過
 #   1. 請求經閘道送到 picker 選的那一個（含同 IP 的 8001）
 #   2. 串流回應逐塊原樣送回：內容與塊數和直連一致；首字延遲與直連的差值印出來（不設門檻）
-#   3. 全部 /metrics 回 500：picker 走退路，請求照樣送達
-#   4. 停掉 picker：閘道回 500；重新啟動到 /readyz 就緒、請求恢復，印出花多久
+#   3. 全部 /metrics 回 500：閘道立即回 503（body 的 type 是 unavailable）；飽和時 sheddable 回 429（type 是 overloaded）
+#   4. 停掉 picker：閘道回 500（body「external processing failed」）；重新啟動到 /readyz 就緒、請求恢復，印出花多久
+#   5. 停掉一個實例的行程（容器還在）：摘除前送到它的請求，閘道回 503（body「connection refused」）
 # 要 Docker 與 Go。在 repo 根目錄或任何地方跑都可以。
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -49,11 +50,11 @@ docker run -d --name "$ID-gw" --network "$ID" --ip 192.0.2.2 \
 docker run -d --name "$ID-picker" --network "container:$ID-gw" \
     -v "$HERE/picker.yaml:/picker.yaml:ro" "$IMAGE" endpoint-picker serve --config /picker.yaml > /dev/null
 
-echo "== 1–4. go test（-tags e2e）"
+echo "== 1–5. go test（-tags e2e）"
 status=0
 (cd "$ROOT" && E2E_GATEWAY=http://127.0.0.1:18080 E2E_STATUS=http://127.0.0.1:18093 \
     E2E_FAKES="u1=http://127.0.0.1:18011,u1b=http://127.0.0.1:18012,u2=http://127.0.0.1:18013,u3=http://127.0.0.1:18014" \
-    E2E_PICKER_CONTAINER="$ID-picker" \
+    E2E_PICKER_CONTAINER="$ID-picker" E2E_U1_CONTAINER="$ID-u1" \
     go test -tags e2e -count=1 -v ./test/e2e/) || status=$?
 if [ "$status" != 0 ]; then
     echo "== picker log"; docker logs "$ID-picker" 2>&1 | tail -30

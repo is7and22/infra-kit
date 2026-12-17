@@ -1,0 +1,5 @@
+# 閘道位址對不上：正常的 sim。picker 只認 sim-a，閘道設定只有 sim-b
+model: m
+port: 8000
+max-num-seqs: 8
+time-to-first-token: 50ms

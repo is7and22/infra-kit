@@ -1,0 +1,6 @@
+# 閘道逾時：首字 30 秒，閘道 request_timeout 2 秒先到
+model: m
+port: 8000
+max-num-seqs: 8
+time-to-first-token: 30s
+inter-token-latency: 10ms

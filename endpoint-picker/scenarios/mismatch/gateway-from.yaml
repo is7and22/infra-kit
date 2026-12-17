@@ -1,0 +1,7 @@
+# 情境「閘道位址對不上」：run.sh 用這份（不是 picker.yaml）產出閘道設定，workloads 只有 sim-b。
+listen: 127.0.0.1:9002
+status_listen: 0.0.0.0:9003   # 閘道容器發布到本機，判定讀 /status
+gateway:
+  bind_port: 8080
+instances:
+  - {address: 192.0.2.12:8000, kind: generative, host: sim-b, gpu: 0}

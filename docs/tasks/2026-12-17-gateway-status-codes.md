@@ -63,3 +63,13 @@ authorized: 「文件裏面要說明每個狀態代碼的意義和說理」（20
 
 ## 進度
 - 21:38 session-window：派出 backend-ik-status-codes
+- 21:42 backend-ik-status-codes：開工。盤點完：picker 只產 429（`overloaded`）與 503（`unavailable`）；閘道自己產 503 `no backends available`、500 `external processing failed`、504 `request timeout`、404 `route not found`（都是 text/plain、不帶 `Retry-After`）；vLLM 的錯原樣經過。三種 503 用 body 分得開，不必回報「分不出」。缺證據的：閘道位址對不上、閘道逾時、vLLM 的 4xx、串流中途斷，補情境
+- 21:50 backend-ik-status-codes：做完。`endpoint-picker/README.md` 新增「回應碼」一節：13 列，每列有產生者、分辨方式、呼叫端處理、重試、維運看哪裡、證據。另有「呼叫端怎麼分」5 步，同一套分法寫成 `scenarios/check/judge.go` 的 `classify`，情境判定與 `judge_test.go` 都用它斷言
+  - 盤點時多找到一種 503：實例的行程掛了但主機還在時，閘道回 `connection refused`（text/plain，可重試），跟 `no backends available`（設定錯，不重試）不同。503 共四種，用 `Retry-After` 與 body 分得開，沒有「分不出」
+  - 補的證據：新情境 `upstream-errors`（vLLM 的 404、400、429、401，以及閘道的 404）、`mismatch`（閘道的 503 `no backends available`）、`gateway-timeout`（閘道的 504）、`cut-off`（200 後中途斷，讀 body 沒有錯誤、只少 `data: [DONE]`）；e2e 新增「實例行程掛了」回 503 `connection refused`，原本的 503、429、500 子測試多斷言 body。`run.sh` 支援情境目錄的 `gateway-from.yaml`
+  - 既有情境的判定變嚴：`saturated`、`priority-source` 的 429 要是 picker 的；`instance-down` 的 503 要是 picker 的；`error` 的 5xx 要是 vLLM 的。原本的判定條件都保留
+  - 改成指向「回應碼」的地方：設定表 `shedding.retry_after`、「退路與全部摘除」的 503 敘述、「飽和時丟請求」的 429 敘述、「agentgateway 那一側」的 503、「已知限制」裡 picker 停掉的 500、退路掛到時限、兩份位址清單三條
+  - 順手修正：README 原本寫位址對不上時閘道 log 有 `no backends available`，實測那是 body，log 是 `reason=NoHealthyBackend`；`test/e2e/run.sh` 檔頭第 3 項原本寫「走退路，請求照樣送達」，跟測試內容不符
+  - 驗收：`go test ./...` 綠；`scenarios/run.sh run all` 12 個情境全過（disconnect 照已知限制）；`test/e2e/run.sh` 綠；`pre-commit run --all-files` 綠
+  - diff 審查：風險低，依規定不開子代理
+  - 給 agent-kit 核對：vLLM 那幾列的 `error.type` 字樣是 inference-sim v1.1.0 的，實機 vLLM 還沒對過；分法不靠這些字樣（不是 picker、也不是閘道回的，就當 vLLM 回的）

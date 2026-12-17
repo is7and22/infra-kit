@@ -1,0 +1,8 @@
+# 情境「閘道位址對不上」的 picker 設定：只有 sim-a。閘道設定由 gateway-from.yaml 產出（只有 sim-b），
+# 模擬只改了 picker 設定、沒重新產出閘道設定。位址是 compose.yaml 固定的保留段位址。
+listen: 127.0.0.1:9002
+status_listen: 0.0.0.0:9003   # 閘道容器發布到本機，判定讀 /status
+gateway:
+  bind_port: 8080
+instances:
+  - {address: 192.0.2.11:8000, kind: generative, host: sim-a, gpu: 0}

@@ -1,0 +1,5 @@
+# 模型回的錯：正常的 sim，判定時用 /admin/config 逐一注入 rate_limit、invalid_api_key
+model: m
+port: 8000
+max-num-seqs: 8
+time-to-first-token: 50ms

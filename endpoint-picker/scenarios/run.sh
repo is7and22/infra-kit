@@ -9,7 +9,7 @@
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"   # endpoint-picker/
-ALL="saturated one-full slow error instance-down instance-down-rr priority-source disconnect"
+ALL="saturated one-full slow error upstream-errors instance-down instance-down-rr mismatch gateway-timeout cut-off priority-source disconnect"
 # 有給 PICKER_IMAGE 就直接用（離線時帶過來的映像），不重建
 if [ -n "${PICKER_IMAGE:-}" ]; then BUILD=0; else BUILD=1; PICKER_IMAGE=endpoint-picker-scenarios:local; fi
 GATEWAY_PORT="${GATEWAY_PORT:-18180}"
@@ -29,6 +29,10 @@ canon() {
         只有一個滿) echo one-full ;;
         模型很慢) echo slow ;;
         模型出錯) echo error ;;
+        模型回的錯) echo upstream-errors ;;
+        閘道位址對不上) echo mismatch ;;
+        閘道逾時) echo gateway-timeout ;;
+        串流中途斷) echo cut-off ;;
         一個實例掛掉) echo instance-down ;;
         一個實例掛掉輪流) echo instance-down-rr ;;
         優先序來源) echo priority-source ;;
@@ -55,7 +59,10 @@ build() {
 start() {
     export SCENARIO="$1"
     export GATEWAY_CONFIG="$TMP/$1-gateway.yaml"
-    docker run --rm -v "$HERE/$1/picker.yaml:/picker.yaml:ro" "$PICKER_IMAGE" \
+    # 情境目錄有 gateway-from.yaml 時用它產出閘道設定（閘道位址對不上：故意跟 picker 設定不同）
+    src="$HERE/$1/picker.yaml"
+    [ -f "$HERE/$1/gateway-from.yaml" ] && src="$HERE/$1/gateway-from.yaml"
+    docker run --rm -v "$src:/picker.yaml:ro" "$PICKER_IMAGE" \
         endpoint-picker gateway-config --config /picker.yaml > "$GATEWAY_CONFIG" || return 2
     docker compose up -d --quiet-pull > "$TMP/up.log" 2>&1 || { cat "$TMP/up.log" >&2; return 2; }
     # 就緒：picker 第一輪輪詢做完，兩個 sim 都健康，閘道收得到請求
