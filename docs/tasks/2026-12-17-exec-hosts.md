@@ -105,3 +105,4 @@ authorized: 「先寫代碼.明天透過跳板可以呼叫〔客戶〕正式環�
 9. rebase 到 origin/main
 
 審查另提：main 上 `otel/python/README.md` 有某個項目的真名（不在本單範圍），交協調判斷
+- 21:04 backend-ik-exec-hosts：完成。驗收 1–5 綠（aegra run.sh、celery run.sh、preflight 21 條、pre-commit）；下一層讀取：SDK 讀 Aegra 由 test/sdk_run.py 驗，agent-kit submit port 不在本 repo，以 apply_async 代表；併 main
