@@ -1,10 +1,12 @@
 ---
 type: ticket
-status: dispatched
+status: closed
 session: backend-ik-picker-fail-fast
 repo: infra-kit
 maps_to: [賦能]
 dispatched_at: 2026-12-17T21:27:29
+closed_at: 2026-12-17T21:35:23
+closed_sha: acb2565
 ---
 # picker：生成式實例全部摘除時立即回 503，不走退路；exec-host 兩份 README 標角色
 
@@ -82,3 +84,4 @@ authorized: 「要」（2026-12-17，使用者對協調 mini-16 (3)；回「全�
   - exec-host：`aegra/README.md`、`celery/README.md` 開頭各加角色一段
   - diff 審查：唯讀子代理，載 `infra-kit-expert`（Skill 工具載到）。必修 0。可修 3：(1) 拒收 log 每筆一行 → 已修，改成只在切換時寫，測試同步；(2) `when_all_removed` 只收小寫，比 `source_priority` 嚴 → 不修（寫錯會報錯，不是靜默；同檔 `kind` 也只收小寫）；(3) instance-down-rr 判定綁「掛到時限」的環境行為 → 不修（單子驗收 1 明寫掛到時限，換環境不穩時再由協調決定放寬）。不修建議 2（有實例從沒輪詢成功、picker 起動時全掛都不拒收）：符合單子，README 已寫
   - 最後一版改動（log 只在切換時寫）只動 picker 內部 log，單元測試重跑綠；e2e 與情境沒重跑（不讀 log）
+- 21:35 session-window：結案 backend-ik-picker-fail-fast @ acb2565
