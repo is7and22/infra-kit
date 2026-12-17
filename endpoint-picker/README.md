@@ -100,7 +100,7 @@ CGO_ENABLED=0 go build -o endpoint-picker ./cmd/endpoint-picker
 | 評分時 panic | `panic` |
 | 分數算出 NaN 或無限大 | `invalid_score` |
 
-全部摘除（預設 `fallback.when_all_removed: reject`）：每個生成式實例都曾輪詢成功、現在都因連續失敗達 `poll.failure_threshold` 被摘除時，picker 不轉發，回 ext_proc 的 ImmediateResponse，閘道直接回呼叫端 HTTP 503，帶 `Retry-After`（秒數用 `shedding.retry_after`）與 JSON 錯誤 body（`"type":"unavailable"`）。不分優先序。span 的 `endpoint_picker.fallback_reason` 照記 `no_healthy_instance`，`endpoint_picker.fallback` 是 `false`，`endpoint_picker.rejected` 是 `true`。
+全部摘除是指：每個生成式實例都曾輪詢成功，現在都因連續失敗達 `poll.failure_threshold` 被摘除。預設 `fallback.when_all_removed: reject` 時，picker 不轉發，回 ext_proc 的 ImmediateResponse。閘道直接回呼叫端 HTTP 503，帶 `Retry-After`（秒數用 `shedding.retry_after`）與 JSON 錯誤 body（`"type":"unavailable"`）。不分優先序。span 的 `endpoint_picker.fallback_reason` 照記 `no_healthy_instance`，`endpoint_picker.fallback` 是 `false`，`endpoint_picker.rejected` 是 `true`。
 
 - 只有一部分實例摘除：不拒收，照評分選健康的
 - 任一實例輪詢成功一次，就加回並停止拒收，不必重啟 picker
@@ -193,7 +193,7 @@ binds:
 | `GET /status` | JSON：每個實例的健康、連續失敗次數、指標、送出筆數、分數、是否達到門檻（`full`）、最後錯誤；整體的 `shedding_enabled`、`saturated`（目前是否飽和）、`shed`（各優先序被丟幾筆，行程啟動後累計）、`when_all_removed`（設定值）、`rejected_all_removed`（因全部摘除回 503 的筆數，行程啟動後累計） |
 | `GET /metrics` | Prometheus 文字格式：`endpoint_picker_saturated`（0 或 1）、`endpoint_picker_shed_total{priority="…"}`、`endpoint_picker_rejected_all_removed_total` |
 
-log 是 JSON，寫 stderr。實例摘除、恢復、每次輪詢失敗、走退路、因全部摘除拒收都有一行。
+log 是 JSON，寫 stderr。實例摘除、恢復、每次輪詢失敗、走退路都有一行；因全部摘除拒收只在開始與停止時各寫一行（筆數看計數）。
 
 OTel：每次決策一個 span `endpoint_picker.pick`，從請求的 `traceparent` 接上同一條 trace。設定照 [`otel/README.md`](../otel/README.md) 的應用端環境變數（`OTEL_SERVICE_NAME`、`OTEL_RESOURCE_ATTRIBUTES`、`OTEL_EXPORTER_OTLP_ENDPOINT`），只送 traces。沒設 `OTEL_EXPORTER_OTLP_ENDPOINT` 或 `OTEL_TRACES_EXPORTER=none` 時不匯出，`/status` 的 `tracing_exported` 是 `false`。
 
@@ -235,7 +235,7 @@ cd endpoint-picker && go vet ./... && go test ./...   # 單元測試，只要 Go
 - `gateway.request_timeout` 管不到串流生成的長度：agentgateway v1.7.0 的 `requestTimeout` 算到收到回應標頭為止，vLLM 開始串流後就不再計時。不串流的請求要等生成完才回標頭，才會被它截斷
 - 飽和判斷用的是上一次輪詢的指標，最多落後一個輪詢間隔。尖峰剛開始的那一秒內可能還沒開始丟，尖峰剛過的那一秒內可能還在丟
 - 小模型的指標讀不到時，它算不健康、不計入鄰居負載，共用卡上的生成式實例看起來比實際閒。沒有額外警示，只有每秒一行 `輪詢失敗` 的 log；`/status` 裡該小模型的 `healthy` 是 `false`、`last_error` 寫原因。pooling 模型（向量、重排）會不會輸出 `vllm:num_requests_running` 與 `vllm:num_requests_waiting` 還沒在實機確認，部署後先看 `/status`
-- 退路不看負載：第一次輪詢成功之前（起動後約一個輪詢間隔內）、指標過期、全部摘除且設 `round_robin` 時，請求在所有生成式實例間輪流送，包括已經掛掉的實例。送到掛掉的實例時，閘道不回 503：2026-12-17 實測兩個實例的容器都停掉時，請求一直掛著，到呼叫端的時限（5 秒）才斷。證據是 [`scenarios/`](scenarios/README.md) 的「一個實例掛掉（round_robin）」情境。預設 `reject` 下全部摘除改回 503（「一個實例掛掉」情境），但起動時實例就全掛、picker 輪詢迴圈停掉這兩種仍會掛到時限，呼叫端照樣要自己設時限
+- 退路不看負載。第一次輪詢成功之前（起動後約一個輪詢間隔內）、指標過期、全部摘除且設 `round_robin` 時走退路。這時請求在所有生成式實例間輪流送，包括已經掛掉的實例。送到掛掉的實例時，閘道不回 503：2026-12-17 實測兩個實例的容器都停掉時，請求一直掛著，到呼叫端的時限（5 秒）才斷。證據是 [`scenarios/`](scenarios/README.md) 的「一個實例掛掉（round_robin）」情境。預設 `reject` 下全部摘除改回 503（「一個實例掛掉」情境）。起動時實例就全掛、picker 輪詢迴圈停掉這兩種仍走退路、掛到時限，呼叫端照樣要自己設時限
 - 實例位址的兩份清單（picker 設定、閘道的 `workloads`）要一起部署。只改了 picker 設定、沒重新產出閘道設定時，新位址的請求閘道回 503；這時 picker 這側看不到錯誤，只有閘道的 log 有 `no backends available`
 - 改 picker 設定要重新啟動行程，沒有熱載入
 

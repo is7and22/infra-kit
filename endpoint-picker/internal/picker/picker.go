@@ -72,8 +72,9 @@ type Picker struct {
 	gens []*instance
 	rr   uint64
 	shed map[string]uint64 // 各優先序被丟的筆數
-	// rejected 是因全部摘除而拒收的筆數
-	rejected uint64
+	// rejected 是因全部摘除而拒收的筆數；rejecting 記目前是否在拒收，log 只在切換時寫
+	rejected  uint64
+	rejecting bool
 
 	// scoreHook 只給測試用：在評分前呼叫，可用來製造 panic。
 	scoreHook func()
@@ -334,11 +335,16 @@ func (p *Picker) pickScored(session string) (Decision, string) {
 	if best == nil {
 		if p.cfg.Fallback.WhenAllRemoved == config.Reject && p.allRemoved(now) {
 			p.rejected++
-			p.log.Warn("生成式實例全部摘除，拒收（回 503）", "instances", len(p.gens))
+			if !p.rejecting {
+				p.rejecting = true
+				p.log.Warn("生成式實例全部摘除，開始拒收（回 503）", "instances", len(p.gens))
+			}
 			return Decision{SessionPresent: d.SessionPresent, Rejected: true, FallbackReason: ReasonNoHealthy}, ""
 		}
+		p.stopRejecting("改走退路")
 		return Decision{}, ReasonNoHealthy
 	}
+	p.stopRejecting("有實例可評分")
 	chosen := best
 	if session != "" {
 		if pref := rendezvous(session, eligible); scores[pref] <= scores[best]+p.cfg.Session.Tolerance {
@@ -451,6 +457,14 @@ func (p *Picker) ShedCounts() map[string]uint64 {
 		out[pr] = p.shed[pr]
 	}
 	return out
+}
+
+// stopRejecting 在拒收中時寫一行 log 並結束拒收狀態。呼叫端要持有 p.mu。
+func (p *Picker) stopRejecting(why string) {
+	if p.rejecting {
+		p.rejecting = false
+		p.log.Info("停止拒收", "reason", why)
+	}
 }
 
 // RejectedCount 回傳因全部摘除而拒收的筆數（行程啟動後累計）。

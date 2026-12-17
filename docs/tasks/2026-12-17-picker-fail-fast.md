@@ -68,3 +68,17 @@ authorized: 「要」（2026-12-17，使用者對協調 mini-16 (3)；回「全�
 
 ## 進度
 - 21:27 session-window：派出 backend-ik-picker-fail-fast
+- 21:28 backend-ik-picker-fail-fast：提問協調：e2e「全部 metrics 回 500 時走退路」與新預設 reject 衝突；協調回「照 A 改」（改斷言 503 與恢復；round_robin 舊行為交給情境 instance-down-rr）
+- 21:34 backend-ik-picker-fail-fast：完成
+  - 做法：`fallback.when_all_removed: reject | round_robin`，預設 reject。全部摘除＝每個生成式實例都曾輪詢成功、現在都已摘除，且最後一次輪詢沒過期（`failure_threshold × interval + timeout`）；成立時 Pick 回 Rejected，ext_proc 立即回 503，`Retry-After` 沿用 `shedding.retry_after`，body `"type":"unavailable"`。span 照記 `fallback_reason=no_healthy_instance`，另加 `endpoint_picker.rejected`；`/status` 加 `when_all_removed`、`rejected_all_removed`，`/metrics` 加 `endpoint_picker_rejected_all_removed_total`；log 只在開始拒收、停止拒收時各一行
+  - 暫定：round_robin 對照放新情境目錄 `scenarios/instance-down-rr`（picker 改設定要重啟，同一情境內切不了）
+  - 改了既有測試（行為改變所致）：`TestFallbackWhenAllMetricsFail`、`TestFallbackWhenAllInstancesRemoved`、`TestAllUnknownIsNotSaturation` 改設 round_robin，守舊行為與「未知不回 429」；e2e 子測試照協調的 A 改
+  - 驗收 1：情境 instance-down 兩個都停後 sheddable 503 Retry-After=2（0.0 秒），拒收計數 +1；instance-down-rr 掛到 5.0 秒時限，計數 +0；e2e 經閘道 1 秒內 503、上游 0 筆、`/status` +2
+  - 驗收 2：情境重啟 sim-a 後 0.9 秒 `/status` 健康，下一筆 200 完成；e2e 指標恢復後轉到 u2；單元 `TestRejectStopsAfterOneRecovers`、`TestAllRemovedReturns503`
+  - 驗收 3：`TestFallbackBeforeFirstPoll`、`TestFallbackWhenNeverPolledEvenAfterFailures`、`TestBeforeFirstPollNot503`（ext_proc 第一輪前不回 503）
+  - 驗收 4：情境 instance-down 只停 sim-b 時 10 筆全到 sim-a 並完成；單元 `TestPartialRemovalNotRejected`
+  - 驗收 5（逐條改錯、跑 `go test ./internal/...`，全紅後還原）：條件改成「沒有健康實例」→ `TestFallbackBeforeFirstPoll` 等 4 支紅；拿掉過期判斷 → `TestStaleRemovalFallsBack` 紅；allRemoved 改成「有一個摘除就算」→ `TestOneNeverPolledIsNotAllRemoved` 紅；評分前「有一個摘除就拒收」→ `TestPartialRemovalNotRejected` 等 9 支紅；拒收黏住不恢復 → `TestRejectStopsAfterOneRecovers` 等紅；預設改 round_robin → `TestSheddingDefaultsOffAndZeroIsSet` 等紅；不驗設定值 → `TestValidation` 紅；ext_proc 不回 503、不計數、span 不記 rejected → `TestAllRemovedReturns503` 紅。情境判定的改錯變體在 `judge_test.go` 的 `TestDown`、`TestDownRR`
+  - 驗收 6：`go vet ./... && go test ./...` 綠；`test/e2e/run.sh` 綠（48.8 秒）；`scenarios/run.sh run all` 結束碼 0（7 過、斷線照舊是已知限制）；`pre-commit run --all-files` 綠
+  - exec-host：`aegra/README.md`、`celery/README.md` 開頭各加角色一段
+  - diff 審查：唯讀子代理，載 `infra-kit-expert`（Skill 工具載到）。必修 0。可修 3：(1) 拒收 log 每筆一行 → 已修，改成只在切換時寫，測試同步；(2) `when_all_removed` 只收小寫，比 `source_priority` 嚴 → 不修（寫錯會報錯，不是靜默；同檔 `kind` 也只收小寫）；(3) instance-down-rr 判定綁「掛到時限」的環境行為 → 不修（單子驗收 1 明寫掛到時限，換環境不穩時再由協調決定放寬）。不修建議 2（有實例從沒輪詢成功、picker 起動時全掛都不拒收）：符合單子，README 已寫
+  - 最後一版改動（log 只在切換時寫）只動 picker 內部 log，單元測試重跑綠；e2e 與情境沒重跑（不讀 log）

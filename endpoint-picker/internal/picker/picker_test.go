@@ -491,8 +491,8 @@ func TestRejectWhenAllRemoved(t *testing.T) {
 	if n := tc.p.RejectedCount(); n != 2 {
 		t.Fatalf("拒收計數應為 2，實際 %d", n)
 	}
-	if !strings.Contains(tc.logs.String(), "全部摘除，拒收") {
-		t.Fatalf("log 沒寫拒收：\n%s", tc.logs.String())
+	if n := strings.Count(tc.logs.String(), "開始拒收"); n != 1 {
+		t.Fatalf("拒收兩筆應只寫一行開始拒收，實際 %d 行：\n%s", n, tc.logs.String())
 	}
 }
 
@@ -506,6 +506,9 @@ func TestRejectStopsAfterOneRecovers(t *testing.T) {
 	n, d := tc.pick(t, "")
 	if d.Rejected || d.Fallback || n != "h3-gen1" {
 		t.Fatalf("恢復一個後應照評分選 h3-gen1，實際 %s %+v", n, d)
+	}
+	if !strings.Contains(tc.logs.String(), "停止拒收") {
+		t.Fatalf("恢復後 log 沒寫停止拒收：\n%s", tc.logs.String())
 	}
 }
 
