@@ -1,9 +1,10 @@
 ---
 type: ticket
-status: open
+status: dispatched
 session: backend-ik-picker-backpressure
 repo: infra-kit
 maps_to: [賦能]
+dispatched_at: 2026-12-17T20:42:42
 ---
 # endpoint-picker：卡都滿了依優先序回 429，呼叫端斷線時 GPU 跟著停
 
@@ -79,3 +80,4 @@ authorized: 「先寫代碼.明天透過跳板可以呼叫市府正式環境的g
 （結案時照 dev-checks ticket-format 填）
 
 ## 進度
+- 20:42 session-window：派出 backend-ik-picker-backpressure
