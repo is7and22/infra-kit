@@ -1,10 +1,12 @@
 ---
 type: ticket
-status: dispatched
+status: closed
 session: backend-ik-picker-backpressure
 repo: infra-kit
 maps_to: [賦能]
 dispatched_at: 2026-12-17T20:42:42
+closed_at: 2026-12-17T20:56:08
+closed_sha: "726e189"
 ---
 # endpoint-picker：卡都滿了依優先序回 429，呼叫端斷線時 GPU 跟著停
 
@@ -102,3 +104,4 @@ authorized: 「先寫代碼.明天透過跳板可以呼叫市府正式環境的g
 - 已修：門檻寫 0 會讓 sheddable 一律回 429 且沒有錯誤訊息 → `Validate` 要求兩個門檻大於 0，config 測試加兩條會紅的案例；`requestTimeout` 只驗過單一單位 → 端到端改 `1m30s`，`--validate-only` 驗到複合單位；呼叫來源值補去頭尾空白，README 同步
 - 不修：`Admit` 與 `Pick` 分兩次拿鎖（飽和本來就用上一輪指標，README 已寫落後一個間隔）；斷線只記錄不斷言（步 4 已裁定）；`/status` 對不能用的實例仍顯示舊值的 `full`（只影響顯示，不進判斷）
 - 範圍外，交協調：本單與 `2026-12-17-exec-hosts.md` 的 `authorized:` 行、`2026-11-24-otel-v0.1.md`、`2026-11-30-component-base.md` 有客戶名詞，都是本單之前已在 main 上的內容
+- 20:56 session-window：結案 backend-ik-picker-backpressure @ 726e189
