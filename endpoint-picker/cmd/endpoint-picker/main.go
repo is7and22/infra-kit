@@ -100,6 +100,8 @@ func writeMetrics(w io.Writer, p *picker.Picker) {
 	for _, pr := range config.Priorities {
 		fmt.Fprintf(w, "endpoint_picker_shed_total{priority=%q} %d\n", pr, counts[pr])
 	}
+	fmt.Fprintf(w, "# HELP endpoint_picker_rejected_all_removed_total Requests answered with 503 because every generative instance was removed.\n")
+	fmt.Fprintf(w, "# TYPE endpoint_picker_rejected_all_removed_total counter\nendpoint_picker_rejected_all_removed_total %d\n", p.RejectedCount())
 }
 
 func serve(args []string) error {
@@ -142,7 +144,7 @@ func serve(args []string) error {
 		Log:            log,
 	})
 
-	// 就緒：gRPC 已在聽，且第一輪輪詢做完。沒有健康實例也算就緒（Pick 會走退路），
+	// 就緒：gRPC 已在聽，且第一輪輪詢做完。沒有健康實例也算就緒（Pick 走退路或回 503），
 	// 各實例的狀態看 /status。
 	var polledOnce atomic.Bool
 	mux := http.NewServeMux()
@@ -159,13 +161,15 @@ func serve(args []string) error {
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ready":            polledOnce.Load(),
-			"any_scored":       p.AnyUsable(),
-			"instances":        p.Status(),
-			"tracing_exported": tracing,
-			"shedding_enabled": cfg.Shedding.Enabled(),
-			"saturated":        p.Saturated(),
-			"shed":             p.ShedCounts(),
+			"ready":                polledOnce.Load(),
+			"any_scored":           p.AnyUsable(),
+			"instances":            p.Status(),
+			"tracing_exported":     tracing,
+			"shedding_enabled":     cfg.Shedding.Enabled(),
+			"saturated":            p.Saturated(),
+			"shed":                 p.ShedCounts(),
+			"when_all_removed":     cfg.Fallback.WhenAllRemoved,
+			"rejected_all_removed": p.RejectedCount(),
 		})
 	})
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {

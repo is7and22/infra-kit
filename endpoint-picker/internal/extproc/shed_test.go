@@ -201,8 +201,12 @@ func TestUnhealthyInstanceExcludedFromSaturation(t *testing.T) {
 }
 
 // 驗收 3：所有實例都讀不到指標（狀況未知），sheddable 照轉發。
+// 全部摘除時用 round_robin（舊行為），只看飽和判斷；預設的拒收見 TestAllRemovedReturns503。
 func TestAllUnknownIsNotSaturation(t *testing.T) {
-	e := newShedEnv(t, withQueueThreshold(1))
+	e := newShedEnv(t, func(c *config.Config) {
+		withQueueThreshold(1)(c)
+		c.Fallback.WhenAllRemoved = config.RoundRobin
+	})
 	for _, f := range e.fakes {
 		f.Set(fakevllm.Metrics{Status: 500})
 	}
@@ -251,4 +255,55 @@ func TestShedSpanAttributes(t *testing.T) {
 	if attrs["endpoint_picker.priority"] != "sheddable" || attrs["endpoint_picker.saturated"] != "true" || attrs["endpoint_picker.shed"] != "true" {
 		t.Fatalf("span 屬性 %v", attrs)
 	}
+}
+
+// 生成式實例全部摘除（預設 reject）：任何優先序都回 503 帶 Retry-After，不轉發；
+// span 記 fallback_reason 與 rejected。恢復一個後照評分轉發。
+func TestAllRemovedReturns503(t *testing.T) {
+	e := newShedEnv(t, withQueueThreshold(1))
+	e.set(0, 0)
+	for _, f := range e.fakes {
+		f.Set(fakevllm.Metrics{Status: 500})
+	}
+	for i := 0; i < 3; i++ {
+		e.p.Poll(context.Background())
+	}
+	for _, pr := range []string{"critical", "standard", "sheddable"} {
+		ir := e.send(t, "x-inference-priority", pr).GetImmediateResponse()
+		if ir == nil || ir.GetStatus().GetCode() != typePb.StatusCode_ServiceUnavailable {
+			t.Fatalf("%s：預期立即回 503，實際 %v", pr, ir)
+		}
+		ra := ""
+		for _, h := range ir.GetHeaders().GetSetHeaders() {
+			if strings.EqualFold(h.Header.Key, "retry-after") {
+				ra = string(h.Header.RawValue)
+			}
+		}
+		if ra != "7" || !strings.Contains(string(ir.GetBody()), `"code":503`) {
+			t.Fatalf("%s：Retry-After %q body %s", pr, ra, ir.GetBody())
+		}
+	}
+	if n := e.p.RejectedCount(); n != 3 {
+		t.Fatalf("拒收計數 %d，預期 3", n)
+	}
+	spans := e.rec.Ended()
+	attrs := map[string]string{}
+	for _, a := range spans[len(spans)-1].Attributes() {
+		attrs[string(a.Key)] = a.Value.Emit()
+	}
+	if attrs["endpoint_picker.rejected"] != "true" || attrs["endpoint_picker.fallback_reason"] != picker.ReasonNoHealthy ||
+		attrs["endpoint_picker.shed"] != "false" {
+		t.Fatalf("span 屬性 %v", attrs)
+	}
+	e.fakes[1].Set(fakevllm.Metrics{})
+	e.p.Poll(context.Background())
+	if d := forwarded(t, e.send(t, "x-inference-priority", "sheddable"), "恢復一個後"); d != e.addrs[1] {
+		t.Fatalf("恢復後應送到 %s，實際 %s", e.addrs[1], d)
+	}
+}
+
+// 起動後第一輪輪詢之前：不拒收，走退路轉發。
+func TestBeforeFirstPollNot503(t *testing.T) {
+	e := newShedEnv(t, nil)
+	forwarded(t, e.send(t), "第一次輪詢之前")
 }

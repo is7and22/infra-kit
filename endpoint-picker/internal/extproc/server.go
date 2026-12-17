@@ -26,6 +26,7 @@ limitations under the License.
 //   - response headers 回空的 HeadersResponse（不回送原標頭）；trailers 也回覆
 //   - 每次決策寫一筆 OTel span；每條 stream 各自 recover panic
 //   - 依 x-inference-priority 與整組實例是否飽和，飽和時對 sheddable 回 ImmediateResponse 429
+//   - 生成式實例全部摘除且設定為拒收時，回 ImmediateResponse 503
 
 package extproc
 
@@ -77,7 +78,7 @@ type Server struct {
 	// 用 SourceHeader 的值查優先序。SourceHeader 空字串是不查。
 	SourceHeader   string
 	SourcePriority map[string]string
-	RetryAfter     int // 回 429 時 Retry-After 的秒數
+	RetryAfter     int // 回 429 與 503 時 Retry-After 的秒數
 	Tracer         trace.Tracer
 	Log            *slog.Logger
 }
@@ -204,8 +205,12 @@ func (s *Server) handleRequestHeaders(ctx context.Context, v *extProcPb.Processi
 		attribute.Bool("endpoint_picker.sticky", d.Sticky),
 		attribute.Bool("endpoint_picker.fallback", d.Fallback),
 	)
-	if d.Fallback {
+	if d.Fallback || d.Rejected {
 		span.SetAttributes(attribute.String("endpoint_picker.fallback_reason", d.FallbackReason))
+	}
+	span.SetAttributes(attribute.Bool("endpoint_picker.rejected", d.Rejected))
+	if d.Rejected {
+		return unavailableResponse(s.RetryAfter)
 	}
 	if d.Endpoint == "" {
 		span.SetStatus(codes.Error, "no endpoint")
@@ -233,20 +238,31 @@ func (s *Server) priority(hdr headerCarrier) string {
 
 // shedResponse 直接回 429 給呼叫端，閘道不轉發到上游。
 func shedResponse(retryAfter int) *extProcPb.ProcessingResponse {
+	return immediateResponse(typePb.StatusCode_TooManyRequests, retryAfter,
+		`{"error":{"message":"all inference instances are saturated; retry later","type":"overloaded","code":429}}`)
+}
+
+// unavailableResponse 直接回 503 給呼叫端：生成式實例全部摘除，閘道不轉發到上游。
+func unavailableResponse(retryAfter int) *extProcPb.ProcessingResponse {
+	return immediateResponse(typePb.StatusCode_ServiceUnavailable, retryAfter,
+		`{"error":{"message":"no inference instance is available; retry later","type":"unavailable","code":503}}`)
+}
+
+func immediateResponse(code typePb.StatusCode, retryAfter int, body string) *extProcPb.ProcessingResponse {
 	if retryAfter < 1 {
 		retryAfter = 1
 	}
 	return &extProcPb.ProcessingResponse{
 		Response: &extProcPb.ProcessingResponse_ImmediateResponse{
 			ImmediateResponse: &extProcPb.ImmediateResponse{
-				Status: &typePb.HttpStatus{Code: typePb.StatusCode_TooManyRequests},
+				Status: &typePb.HttpStatus{Code: code},
 				Headers: &extProcPb.HeaderMutation{
 					SetHeaders: []*configPb.HeaderValueOption{
 						{Header: &configPb.HeaderValue{Key: "retry-after", RawValue: []byte(strconv.Itoa(retryAfter))}},
 						{Header: &configPb.HeaderValue{Key: "content-type", RawValue: []byte("application/json")}},
 					},
 				},
-				Body: []byte(`{"error":{"message":"all inference instances are saturated; retry later","type":"overloaded","code":429}}`),
+				Body: []byte(body),
 			},
 		},
 	}

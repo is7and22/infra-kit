@@ -67,6 +67,8 @@ func TestValidation(t *testing.T) {
 		"對應表沒有標頭名":        minimal + "shedding: {source_priority: {batch: sheddable}}\n",
 		"對應的優先序拼錯":        minimal + "shedding: {source_header: x-caller, source_priority: {batch: low}}\n",
 		"逾時是負的":           minimal + "gateway: {request_timeout: -1s}\n",
+		"全部摘除的做法拼錯":       minimal + "fallback: {when_all_removed: roundrobin}\n",
+		"全部摘除的做法是空的":      minimal + "fallback: {when_all_removed: \"\"}\n",
 	}
 	for name, y := range cases {
 		if _, err := Parse([]byte(y)); err == nil {
@@ -83,6 +85,9 @@ func TestSheddingDefaultsOffAndZeroIsSet(t *testing.T) {
 	}
 	if c.Shedding.Enabled() || c.Shedding.RetryAfter != 1 || c.Gateway.RequestTimeout != 0 {
 		t.Fatalf("預設應關閉、Retry-After 1、不設逾時：%+v %+v", c.Shedding, c.Gateway)
+	}
+	if c.Fallback.WhenAllRemoved != Reject {
+		t.Fatalf("fallback.when_all_removed 預設應是 reject，實際 %q", c.Fallback.WhenAllRemoved)
 	}
 	c, err = Parse([]byte(minimal + "shedding: {waiting_threshold: 1, source_header: x-caller, source_priority: {batch: Sheddable}}\ngateway: {request_timeout: 10m}\n"))
 	if err != nil {

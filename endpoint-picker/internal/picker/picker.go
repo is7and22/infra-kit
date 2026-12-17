@@ -1,8 +1,10 @@
 // Package picker 保存各 vLLM 實例的負載，替每筆請求選一個生成式實例。
 //
 // 狀態只由兩處寫入：輪詢（Poll）寫指標與健康，Pick 寫「上次輪詢後自己送出的筆數」。
-// Pick 一定回一個位址：評分出錯、panic、沒有健康的實例時，退回在設定的生成式
-// 實例間輪流選（fallback）。只有行程停掉時閘道才會回 500。
+// 評分出錯、panic、沒有可評分的實例時，退回在設定的生成式實例間輪流選（fallback）。
+// 例外是「全部摘除」：每個生成式實例都曾輪詢成功、現在都因連續失敗被摘除，且這個判斷
+// 是新的（輪詢迴圈沒停）。這時預設拒收（Decision.Rejected），由 ext_proc 回 503；
+// 設定 fallback.when_all_removed: round_robin 時照舊輪流送。只有行程停掉時閘道才會回 500。
 package picker
 
 import (
@@ -22,7 +24,7 @@ import (
 
 // 退路的原因，寫進 span 的 endpoint_picker.fallback_reason。
 const (
-	ReasonNoHealthy = "no_healthy_instance" // 全部摘除、從未輪詢成功或指標過期
+	ReasonNoHealthy = "no_healthy_instance" // 全部摘除、從未輪詢成功或指標過期（全部摘除且拒收時也記這個）
 	ReasonPanic     = "panic"
 	ReasonBadScore  = "invalid_score"
 )
@@ -36,6 +38,7 @@ type instance struct {
 	failures int     // 連續輪詢失敗次數
 	healthy  bool    // 輪詢成功過，且連續失敗未達門檻
 	lastOK   time.Time
+	lastPoll time.Time // 最後一次輪詢（成功或失敗）有結果的時間
 	lastErr  string
 }
 
@@ -53,6 +56,8 @@ type Decision struct {
 	Sticky         bool // 選中的是會話的偏好實例
 	Fallback       bool
 	FallbackReason string
+	// Rejected：全部摘除且設定為 reject，不轉發；Endpoint 是空的，FallbackReason 照記。
+	Rejected bool
 }
 
 // Picker 是 picker 的狀態。可被多條 ext_proc stream 同時呼叫。
@@ -67,6 +72,8 @@ type Picker struct {
 	gens []*instance
 	rr   uint64
 	shed map[string]uint64 // 各優先序被丟的筆數
+	// rejected 是因全部摘除而拒收的筆數
+	rejected uint64
 
 	// scoreHook 只給測試用：在評分前呼叫，可用來製造 panic。
 	scoreHook func()
@@ -155,6 +162,7 @@ func (p *Picker) Poll(ctx context.Context) {
 	m := p.cfg.Metrics
 	for i, in := range p.all {
 		r := results[i]
+		in.lastPoll = now
 		if r.err == nil {
 			if !in.healthy && in.lastOK.IsZero() {
 				p.log.Info("實例加入", "instance", in.cfg.Address)
@@ -212,8 +220,24 @@ func (p *Picker) usable(in *instance, now time.Time) bool {
 	if !in.healthy {
 		return false
 	}
-	maxAge := time.Duration(p.cfg.Poll.FailureThreshold)*p.cfg.Poll.Interval + p.cfg.Poll.Timeout
-	return now.Sub(in.lastOK) <= maxAge
+	return now.Sub(in.lastOK) <= p.maxAge()
+}
+
+// maxAge 是指標還算新的期限：超過就當成輪詢迴圈停了。
+func (p *Picker) maxAge() time.Duration {
+	return time.Duration(p.cfg.Poll.FailureThreshold)*p.cfg.Poll.Interval + p.cfg.Poll.Timeout
+}
+
+// allRemoved 回傳是否每個生成式實例都曾輪詢成功、現在都已摘除，且摘除的判斷是新的。
+// 從未輪詢成功（起動後第一輪之前）或輪詢迴圈停了（指標過期）都不算：那是 picker 不知道，
+// 不是實例掛了。
+func (p *Picker) allRemoved(now time.Time) bool {
+	for _, in := range p.gens {
+		if in.healthy || in.lastOK.IsZero() || now.Sub(in.lastPoll) > p.maxAge() {
+			return false
+		}
+	}
+	return len(p.gens) > 0
 }
 
 func (p *Picker) load(in *instance) float64 {
@@ -265,7 +289,8 @@ func rendezvous(session string, ins []*instance) *instance {
 	return best
 }
 
-// Pick 替一筆請求選實例，一定回一個位址。session 是會話標頭的值，沒有就給空字串。
+// Pick 替一筆請求選實例。session 是會話標頭的值，沒有就給空字串。
+// 除了全部摘除且設定為 reject（回 Rejected、位址空的）之外，一定回一個位址。
 func (p *Picker) Pick(session string) (d Decision) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -307,6 +332,11 @@ func (p *Picker) pickScored(session string) (Decision, string) {
 		}
 	}
 	if best == nil {
+		if p.cfg.Fallback.WhenAllRemoved == config.Reject && p.allRemoved(now) {
+			p.rejected++
+			p.log.Warn("生成式實例全部摘除，拒收（回 503）", "instances", len(p.gens))
+			return Decision{SessionPresent: d.SessionPresent, Rejected: true, FallbackReason: ReasonNoHealthy}, ""
+		}
 		return Decision{}, ReasonNoHealthy
 	}
 	chosen := best
@@ -421,6 +451,13 @@ func (p *Picker) ShedCounts() map[string]uint64 {
 		out[pr] = p.shed[pr]
 	}
 	return out
+}
+
+// RejectedCount 回傳因全部摘除而拒收的筆數（行程啟動後累計）。
+func (p *Picker) RejectedCount() uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.rejected
 }
 
 // InstanceStatus 是 /status 回的一個實例。

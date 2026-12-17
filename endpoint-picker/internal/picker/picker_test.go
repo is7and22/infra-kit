@@ -407,8 +407,11 @@ func TestFallbackWhenScoringPanics(t *testing.T) {
 	assertFallback(t, tc, ReasonPanic)
 }
 
+func roundRobin(c *config.Config) { c.Fallback.WhenAllRemoved = config.RoundRobin }
+
+// 全部摘除時設 round_robin：舊行為，照輪流送。
 func TestFallbackWhenAllMetricsFail(t *testing.T) {
-	tc := newCluster(t, nil)
+	tc := newCluster(t, roundRobin)
 	tc.poll()
 	for _, f := range tc.fakes {
 		f.Set(fakevllm.Metrics{Status: 500})
@@ -420,7 +423,7 @@ func TestFallbackWhenAllMetricsFail(t *testing.T) {
 }
 
 func TestFallbackWhenAllInstancesRemoved(t *testing.T) {
-	tc := newCluster(t, nil)
+	tc := newCluster(t, roundRobin)
 	tc.poll()
 	for _, s := range tc.srvs {
 		s.Close() // 連線被拒
@@ -440,6 +443,105 @@ func TestFallbackBeforeFirstPoll(t *testing.T) {
 func TestFallbackWhenMetricsStale(t *testing.T) {
 	tc := newCluster(t, nil)
 	tc.poll()
+	tc.p.now = func() time.Time { return time.Now().Add(10 * time.Second) }
+	assertFallback(t, tc, ReasonNoHealthy)
+}
+
+// 起動時就連不上的實例：從未輪詢成功，失敗再多次也不算「全部摘除」，照舊走退路。
+// 條件寫成「沒有健康實例」時這支與 TestFallbackBeforeFirstPoll 會紅。
+func TestFallbackWhenNeverPolledEvenAfterFailures(t *testing.T) {
+	tc := newCluster(t, nil)
+	for _, s := range tc.srvs {
+		s.Close()
+	}
+	for i := 0; i < 5; i++ {
+		tc.poll()
+	}
+	assertFallback(t, tc, ReasonNoHealthy)
+	if n := tc.p.RejectedCount(); n != 0 {
+		t.Fatalf("從未輪詢成功時不該拒收，拒收 %d 筆", n)
+	}
+}
+
+// removeAll 讓全部實例先輪詢成功一次，再連續失敗到摘除。
+func removeAll(tc *testCluster) {
+	tc.poll()
+	for _, f := range tc.fakes {
+		f.Set(fakevllm.Metrics{Status: 500})
+	}
+	for i := 0; i < 3; i++ {
+		tc.poll()
+	}
+}
+
+func assertRejected(t *testing.T, tc *testCluster) {
+	t.Helper()
+	d := tc.p.Pick("s1")
+	if !d.Rejected || d.Endpoint != "" || d.Fallback || d.FallbackReason != ReasonNoHealthy {
+		t.Fatalf("預期拒收（位址空、原因 %s），實際 %+v", ReasonNoHealthy, d)
+	}
+}
+
+// 預設：全部摘除時拒收，計數加 1，log 有一行。
+func TestRejectWhenAllRemoved(t *testing.T) {
+	tc := newCluster(t, nil)
+	removeAll(tc)
+	assertRejected(t, tc)
+	assertRejected(t, tc)
+	if n := tc.p.RejectedCount(); n != 2 {
+		t.Fatalf("拒收計數應為 2，實際 %d", n)
+	}
+	if !strings.Contains(tc.logs.String(), "全部摘除，拒收") {
+		t.Fatalf("log 沒寫拒收：\n%s", tc.logs.String())
+	}
+}
+
+// 恢復：任一生成式實例輪詢成功一次，就停止拒收、照評分選它。
+func TestRejectStopsAfterOneRecovers(t *testing.T) {
+	tc := newCluster(t, nil)
+	removeAll(tc)
+	assertRejected(t, tc)
+	tc.fakes["h3-gen1"].Set(fakevllm.Metrics{})
+	tc.poll()
+	n, d := tc.pick(t, "")
+	if d.Rejected || d.Fallback || n != "h3-gen1" {
+		t.Fatalf("恢復一個後應照評分選 h3-gen1，實際 %s %+v", n, d)
+	}
+}
+
+// 只有一部分摘除時不拒收：照舊選健康的。
+func TestPartialRemovalNotRejected(t *testing.T) {
+	tc := newCluster(t, nil)
+	tc.poll()
+	for n, f := range tc.fakes {
+		if n != "h2-gen1" {
+			f.Set(fakevllm.Metrics{Status: 500})
+		}
+	}
+	for i := 0; i < 3; i++ {
+		tc.poll()
+	}
+	for i := 0; i < 5; i++ {
+		n, d := tc.pick(t, "")
+		if d.Rejected || d.Fallback || n != "h2-gen1" {
+			t.Fatalf("只剩 h2-gen1 健康時應選它，實際 %s %+v", n, d)
+		}
+	}
+}
+
+// 有一個生成式實例從未輪詢成功、其餘都摘除：不算全部摘除，走退路。
+func TestOneNeverPolledIsNotAllRemoved(t *testing.T) {
+	tc := newCluster(t, nil)
+	tc.srvs["h1-gen0"].Close()
+	removeAll(tc)
+	assertFallback(t, tc, ReasonNoHealthy)
+}
+
+// 全部摘除後輪詢迴圈停了（摘除的判斷過期）：picker 不知道現況，走退路、不拒收。
+func TestStaleRemovalFallsBack(t *testing.T) {
+	tc := newCluster(t, nil)
+	removeAll(tc)
+	assertRejected(t, tc)
 	tc.p.now = func() time.Time { return time.Now().Add(10 * time.Second) }
 	assertFallback(t, tc, ReasonNoHealthy)
 }

@@ -117,6 +117,21 @@ type Shedding struct {
 // Enabled 回傳有沒有設任何門檻。
 func (s Shedding) Enabled() bool { return s.WaitingThreshold != nil || s.KVCacheThreshold != nil }
 
+// 全部生成式實例都被摘除時的做法。
+const (
+	// Reject：立即回 503 加 Retry-After，不轉發。
+	Reject = "reject"
+	// RoundRobin：照舊在設定的生成式實例間輪流送（包括已摘除的）。
+	RoundRobin = "round_robin"
+)
+
+// Fallback 是沒有可評分實例時的做法。
+type Fallback struct {
+	// WhenAllRemoved：每個生成式實例都曾輪詢成功、現在都因連續失敗被摘除時怎麼做。
+	// 第一次輪詢成功之前、指標過期不在此列，一律輪流送。
+	WhenAllRemoved string `yaml:"when_all_removed"`
+}
+
 // Config 是整份設定。
 type Config struct {
 	Listen       string     `yaml:"listen"`        // ext_proc gRPC
@@ -127,6 +142,7 @@ type Config struct {
 	Session      Session    `yaml:"session"`
 	Gateway      Gateway    `yaml:"gateway"`
 	Shedding     Shedding   `yaml:"shedding"`
+	Fallback     Fallback   `yaml:"fallback"`
 	Instances    []Instance `yaml:"instances"`
 }
 
@@ -167,6 +183,7 @@ func Default() Config {
 		},
 		// 門檻不給預設值：要由部署依加壓數據訂。
 		Shedding: Shedding{RetryAfter: 1},
+		Fallback: Fallback{WhenAllRemoved: Reject},
 	}
 }
 
@@ -250,6 +267,9 @@ func (c Config) Validate() error {
 		if !ValidPriority(strings.ToLower(v)) {
 			add("shedding.source_priority[%q] %q 只能是 critical、standard 或 sheddable", k, v)
 		}
+	}
+	if w := c.Fallback.WhenAllRemoved; w != Reject && w != RoundRobin {
+		add("fallback.when_all_removed %q 只能是 reject 或 round_robin", w)
 	}
 	if c.Gateway.RequestTimeout < 0 {
 		add("gateway.request_timeout 不能是負數")
