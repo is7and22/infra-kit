@@ -111,7 +111,9 @@ func TestError(t *testing.T) {
 }
 
 func TestDown(t *testing.T) {
-	good := downObs{BUnhealthy: true, Replies: []reply{ok200, ok200}, ToA: 2, AUnhealthy: true, Sheddable: reply{Status: 503}}
+	unavail := reply{Status: 503, RetryAfter: "2", Elapsed: 20 * time.Millisecond}
+	good := downObs{BUnhealthy: true, Replies: []reply{ok200, ok200}, ToA: 2, AUnhealthy: true,
+		Sheddable: unavail, Rejected: 1, ARecovered: true, AfterRecover: ok200}
 	check(t, "好的", judgeDown(good), false)
 
 	o := good
@@ -129,6 +131,40 @@ func TestDown(t *testing.T) {
 	o = good
 	o.Sheddable = shed
 	check(t, "全停丟 sheddable", judgeDown(o), true)
+	o = good
+	o.Sheddable = reply{Err: "context deadline exceeded", Timeout: true, Elapsed: 5 * time.Second} // 舊行為：退路送到已停的實例
+	check(t, "全停掛到時限", judgeDown(o), true)
+	o = good
+	o.Sheddable = reply{Status: 503, RetryAfter: "2", Elapsed: 3 * time.Second}
+	check(t, "503 超過 1 秒", judgeDown(o), true)
+	o = good
+	o.Sheddable = reply{Status: 503, Elapsed: 20 * time.Millisecond}
+	check(t, "503 沒 Retry-After", judgeDown(o), true)
+	o = good
+	o.Rejected = 0
+	check(t, "拒收沒計數", judgeDown(o), true)
+	o = good
+	o.ARecovered = false
+	check(t, "重啟後還不健康", judgeDown(o), true)
+	o = good
+	o.AfterRecover = unavail // 恢復後仍拒收
+	check(t, "恢復後仍回 503", judgeDown(o), true)
+}
+
+func TestDownRR(t *testing.T) {
+	good := downRRObs{Unhealthy: true, Limit: 5 * time.Second,
+		Reply: reply{Err: "context deadline exceeded", Timeout: true, Elapsed: 5 * time.Second}}
+	check(t, "好的", judgeDownRR(good), false)
+
+	o := good
+	o.Reply = reply{Status: 503, RetryAfter: "2", Elapsed: 20 * time.Millisecond} // round_robin 沒生效
+	check(t, "設了 round_robin 仍回 503", judgeDownRR(o), true)
+	o = good
+	o.Rejected = 1
+	check(t, "有拒收計數", judgeDownRR(o), true)
+	o = good
+	o.Unhealthy = false
+	check(t, "沒摘除", judgeDownRR(o), true)
 }
 
 func TestPriority(t *testing.T) {

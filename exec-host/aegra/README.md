@@ -2,6 +2,8 @@
 
 用 [Aegra](https://github.com/aegra/aegra)（自架、相容 LangGraph Platform API 的伺服器）跑項目的 LangGraph 圖。項目只填圖與驗證模組的位置，用 LangGraph SDK 建 thread、送 run、收串流。
 
+角色：agent 執行服務。負責收請求建立執行（run）、每個節點跑完後存狀態（checkpoint）、串流輸出、中斷後從最後的狀態接續、取消執行。不負責編排（走哪些節點、順序與分支由 LangGraph 的圖決定）、分佇列、優先序與背壓（要這些的工作放 `exec-host/celery/`）。
+
 ## 什麼工作用哪個宿主
 
 | 工作形態 | 宿主 | 理由 |

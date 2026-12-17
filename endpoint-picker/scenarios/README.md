@@ -30,7 +30,7 @@
 
 結束碼：全過 0；有不過 1；環境起不來 2（有一個起不來就是 2）。斷線情境是已知限制，照實印出、不算不過；結果跟已知限制不同時，摘要寫「已知限制的結果改變了」。
 
-全部跑完約 1 分半，不含第一次抓映像、建 picker 映像的時間。
+全部跑完約 2 分鐘，不含第一次抓映像、建 picker 映像的時間。
 
 連接埠固定在本機 127.0.0.1：閘道 18180、picker `/status` 18193、sim-a 18111、sim-b 18112，可用環境變數 `GATEWAY_PORT`、`STATUS_PORT`、`SIM_A_PORT`、`SIM_B_PORT` 改。docker 網段固定用 192.0.2.0/24，跟 `../test/e2e/run.sh` 同一段，兩者不能同時跑；`run` 與 `up` 也不能同時跑。
 
@@ -44,11 +44,12 @@
 | 只有一個滿 `one-full` | sim-a 慢（一次 1 筆、首字 2 秒）、sim-b 快。直連 sim-a 墊 4 筆，等 `/status` 顯示 sim-a 滿，再經閘道每 250 ms 送一筆 `sheddable`，共 10 筆 | 送前只有 sim-a 滿、不判飽和；10 筆都完成；sim-b 收八成以上（用兩個 sim 的 `vllm:request_success_total` 差算） |
 | 模型很慢 `slow` | 兩個 sim 首字 30 秒；呼叫端時限 5 秒 | 4.5 到 6.5 秒間收到逾時 |
 | 模型出錯 `error` | 兩個 sim 每筆注入 `server_error`（sim 回 503，不進排隊）；picker 排隊門檻 1 | 每筆都收到 sim 回的 5xx（看 body 分辨不是閘道自己回的）；`sheddable` 沒被丟、picker 不判飽和、sim 排隊數 0 |
-| 一個實例掛掉 `instance-down` | 停 sim-b；再停 sim-a | 停 sim-b 後 `/status` 顯示它不健康，10 筆全到 sim-a 並完成；兩個都停時不判飽和、`sheddable` 不得 429 |
+| 一個實例掛掉 `instance-down` | 停 sim-b；再停 sim-a；再重啟 sim-a | 停 sim-b 後 `/status` 顯示它不健康，10 筆全到 sim-a 並完成；兩個都停、摘除後不判飽和，`sheddable` 1 秒內得 503 帶 `Retry-After`（不是 429），`/status` 的 `rejected_all_removed` 加 1；重啟 sim-a、`/status` 顯示它健康後下一筆完成 |
+| 一個實例掛掉（round_robin）`instance-down-rr` | 同上的 sim；picker 設 `fallback.when_all_removed: round_robin`。兩個一起停 | 摘除後 `sheddable` 掛到呼叫端 5 秒時限（舊行為），拒收計數不增加 |
 | 優先序來源 `priority-source` | 同全部飽和，加 `source_header: x-caller`、`source_priority: {batch-job: sheddable}` | 只帶 `x-caller: batch-job` 得 429；再帶 `x-inference-priority: critical` 完成；什麼都不帶（`standard`）完成 |
 | 斷線 `disconnect`（已知限制） | 每字 100 ms、生 100 字（約 10 秒）。讀到第一塊就斷線，看 sim 的 `vllm:num_requests_running` 多久回 0。先直連 sim 斷線當對照，再經閘道 | 只記錄。對照組（直連）沒在三分之一生成時間內中止時算不過，因為量法分不出中止與否。經閘道目前不會中止（見 `../README.md`「已知限制」）；中止了就印「結果改變」 |
 
-兩個都停時 picker 走退路，照輪流送到已停的實例。實測閘道連不上已停的容器、一直等到呼叫端 5 秒時限，沒有回 503；判定只看「不是 429」。
+兩個都停時，預設 picker 直接回 503，閘道不連上游。設 `round_robin` 時 picker 走退路，照輪流送到已停的實例；實測閘道連不上已停的容器、一直等到呼叫端 5 秒時限，沒有回 503。
 
 ## 消費端怎麼接
 

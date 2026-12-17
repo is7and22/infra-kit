@@ -45,13 +45,14 @@ func main() {
 	}
 	name := flag.Arg(0)
 	scenarios := map[string]func() ([]string, string, bool, error){
-		"saturated":       wrap(saturated),
-		"one-full":        wrap(oneFull),
-		"slow":            wrap(slow),
-		"error":           wrap(errorScenario),
-		"instance-down":   wrap(instanceDown),
-		"priority-source": wrap(prioritySource),
-		"disconnect":      disconnect,
+		"saturated":        wrap(saturated),
+		"one-full":         wrap(oneFull),
+		"slow":             wrap(slow),
+		"error":            wrap(errorScenario),
+		"instance-down":    wrap(instanceDown),
+		"instance-down-rr": wrap(instanceDownRR),
+		"priority-source":  wrap(prioritySource),
+		"disconnect":       disconnect,
 	}
 	run, ok := scenarios[name]
 	if !ok {
@@ -163,6 +164,7 @@ type pickerStatus struct {
 	AnyScored bool              `json:"any_scored"`
 	Saturated bool              `json:"saturated"`
 	Shed      map[string]uint64 `json:"shed"`
+	Rejected  uint64            `json:"rejected_all_removed"`
 	Instances []struct {
 		Address string  `json:"address"`
 		Healthy bool    `json:"healthy"`
@@ -459,10 +461,53 @@ func instanceDown() ([]string, error) {
 		return nil, err
 	}
 	o.AUnhealthy, o.Saturated = ok, s.Saturated
-	// 退路照輪流送到已停的實例：閘道可能回 503，也可能連不上而一直等，用戶端時限 5 秒。兩者都不是 429
+	// 預設 fallback.when_all_removed: reject：picker 回 503，閘道不連上游。用戶端時限 5 秒，留給回歸成舊行為時看得出來
 	o.Sheddable = chat(req{base: *gateway, headers: prio("sheddable"), timeout: 5 * time.Second})
-	logf("兩個都停：sim-a 不健康=%v、saturated=%v、any_scored=%v；sheddable：%s", ok, s.Saturated, s.AnyScored, o.Sheddable)
+	s2, err := getStatus()
+	if err != nil {
+		return nil, err
+	}
+	o.Rejected = s2.Rejected - s.Rejected
+	logf("兩個都停：sim-a 不健康=%v、saturated=%v、any_scored=%v；sheddable：%s；拒收計數 +%d", ok, s.Saturated, s.AnyScored, o.Sheddable, o.Rejected)
+
+	if err := compose("start", "sim-a"); err != nil {
+		return nil, err
+	}
+	t1 := time.Now()
+	_, ok, err = waitStatus(30*time.Second, func(s pickerStatus) bool { h, _ := s.inst(0); return h })
+	if err != nil {
+		return nil, err
+	}
+	o.ARecovered = ok
+	o.AfterRecover = chat(req{base: *gateway, timeout: 10 * time.Second})
+	logf("重啟 sim-a 後 %.1f 秒 /status 顯示它健康=%v；下一筆：%s", time.Since(t1).Seconds(), ok, o.AfterRecover)
 	return judgeDown(o), nil
+}
+
+// instanceDownRR：同「一個實例掛掉」的環境，picker 設 fallback.when_all_removed: round_robin（舊行為）。
+// 兩個都停、摘除後，退路照輪流送到已停的實例，閘道連不上、一直等到呼叫端時限。
+func instanceDownRR() ([]string, error) {
+	o := downRRObs{Limit: 5 * time.Second}
+	if err := compose("stop", "-t", "1", "sim-a", "sim-b"); err != nil {
+		return nil, err
+	}
+	s, ok, err := waitStatus(10*time.Second, func(s pickerStatus) bool {
+		a, _ := s.inst(0)
+		b, _ := s.inst(1)
+		return !a && !b
+	})
+	if err != nil {
+		return nil, err
+	}
+	o.Unhealthy = ok
+	o.Reply = chat(req{base: *gateway, headers: prio("sheddable"), timeout: o.Limit})
+	s2, err := getStatus()
+	if err != nil {
+		return nil, err
+	}
+	o.Rejected = s2.Rejected - s.Rejected
+	logf("兩個都停：都不健康=%v；sheddable：%s；拒收計數 +%d", ok, o.Reply, o.Rejected)
+	return judgeDownRR(o), nil
 }
 
 // disconnect：讀到第一塊就斷線，看 sim 多久不再執行這筆。先直連當對照，再經閘道。

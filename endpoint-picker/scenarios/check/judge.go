@@ -191,8 +191,18 @@ type downObs struct {
 	BUnhealthy            bool
 	Replies               []reply // 只停 sim-b 時
 	ToA                   int
-	AUnhealthy, Saturated bool // 兩個都停之後
-	Sheddable             reply
+	AUnhealthy, Saturated bool   // 兩個都停之後
+	Sheddable             reply  // 兩個都停時送的 sheddable
+	Rejected              uint64 // 兩個都停時 /status rejected_all_removed 的增量
+	ARecovered            bool   // 重啟 sim-a 後 /status 顯示它健康
+	AfterRecover          reply  // 恢復後送的一筆
+}
+
+// rejectLimit：全部摘除時要在這個時間內收到 503（閘道直接回，不連上游）。
+const rejectLimit = time.Second
+
+func (r reply) unavailable() bool {
+	return r.Err == "" && r.Status == 503 && r.RetryAfter != "" && r.Elapsed <= rejectLimit
 }
 
 func judgeDown(o downObs) []string {
@@ -214,8 +224,41 @@ func judgeDown(o downObs) []string {
 	if o.Saturated {
 		p = append(p, "兩個都停時不該判飽和（沒有能評分的實例算未知）")
 	}
-	if o.Sheddable.Status == 429 {
-		p = append(p, "兩個都停時 sheddable 不該被丟，實得 "+o.Sheddable.String())
+	if !o.Sheddable.unavailable() {
+		p = append(p, fmt.Sprintf("兩個都停時應在 %.0f 秒內得 503 帶 Retry-After（不是 429），實得 %s", rejectLimit.Seconds(), o.Sheddable))
+	}
+	if o.Rejected != 1 {
+		p = append(p, fmt.Sprintf("兩個都停時 /status 的 rejected_all_removed 應加 1，實際加 %d", o.Rejected))
+	}
+	if !o.ARecovered {
+		p = append(p, "重啟 sim-a 後 /status 應顯示它健康")
+	}
+	if !o.AfterRecover.completed() {
+		p = append(p, "重啟 sim-a 後的請求應完成，實得 "+o.AfterRecover.String())
+	}
+	return p
+}
+
+// 一個實例掛掉（round_robin）：設 fallback.when_all_removed: round_robin 的舊行為，
+// 兩個都停時退路送到已停的實例，請求掛到呼叫端時限。
+type downRRObs struct {
+	Unhealthy bool // 兩個都停後 /status 都不健康
+	Limit     time.Duration
+	Reply     reply
+	Rejected  uint64
+}
+
+func judgeDownRR(o downRRObs) []string {
+	var p []string
+	if !o.Unhealthy {
+		p = append(p, "兩個都停後 /status 應顯示兩個都不健康")
+	}
+	if o.Rejected != 0 {
+		p = append(p, fmt.Sprintf("round_robin 不該拒收，rejected_all_removed=%d", o.Rejected))
+	}
+	lo := o.Limit - 500*time.Millisecond
+	if !o.Reply.Timeout || o.Reply.Elapsed < lo {
+		p = append(p, fmt.Sprintf("round_robin 時應掛到 %.0f 秒時限，實得 %s", o.Limit.Seconds(), o.Reply))
 	}
 	return p
 }

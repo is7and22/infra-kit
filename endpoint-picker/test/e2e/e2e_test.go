@@ -226,38 +226,45 @@ func TestEndToEnd(t *testing.T) {
 			float64(md.Microseconds())/1000, float64(mv.Microseconds())/1000, float64((mv-md).Microseconds())/1000)
 	})
 
-	t.Run("全部 metrics 回 500 時走退路仍送達", func(t *testing.T) {
+	t.Run("全部摘除時閘道立即回 503，恢復後轉發", func(t *testing.T) {
 		m := map[string]fakevllm.Metrics{}
 		for n := range fakes {
 			m[n] = fakevllm.Metrics{Status: 500}
 		}
 		setMetrics(t, m)
 		time.Sleep(4 * time.Second) // 連續 3 次失敗
-		resp, err := http.Get(status + "/status")
-		if err != nil {
-			t.Fatal(err)
-		}
 		var st struct {
-			AnyScored bool `json:"any_scored"`
+			AnyScored bool   `json:"any_scored"`
+			Rejected  uint64 `json:"rejected_all_removed"`
 		}
-		_ = json.NewDecoder(resp.Body).Decode(&st)
-		resp.Body.Close()
+		getJSON(t, status+"/status", &st)
 		if st.AnyScored {
 			t.Fatal("全部 metrics 回 500 後 /status 仍說有實例能評分")
 		}
-		seen := map[string]bool{}
-		for i := 0; i < 4; i++ {
-			r := chat(t, gateway)
-			if r.status != 200 {
-				t.Fatalf("退路時第 %d 筆 HTTP %d", i+1, r.status)
+		rejectedBefore := st.Rejected
+		before := totalRequests(t)
+		for _, h := range [][]string{{"x-inference-priority", "critical"}, {"x-inference-priority", "sheddable"}} {
+			start := time.Now()
+			resp := post(t, gateway, h...)
+			if el := time.Since(start); resp.StatusCode != 503 || resp.Header.Get("Retry-After") != "2" || el > time.Second {
+				t.Fatalf("%v：預期 1 秒內 503 且 Retry-After 2，實際 HTTP %d、Retry-After %q、%v", h, resp.StatusCode, resp.Header.Get("Retry-After"), el)
 			}
-			seen[r.from] = true
 		}
-		if len(seen) != 4 {
-			t.Fatalf("退路應輪流選 4 個實例，實際 %v", seen)
+		if after := totalRequests(t); after != before {
+			t.Fatalf("503 的請求不應送到上游：上游收到 %d 筆", after-before)
+		}
+		getJSON(t, status+"/status", &st)
+		if st.Rejected-rejectedBefore != 2 {
+			t.Fatalf("/status 的 rejected_all_removed 應加 2，實際 %d → %d", rejectedBefore, st.Rejected)
+		}
+		if body := getBody(t, status+"/metrics"); !strings.Contains(body, "endpoint_picker_rejected_all_removed_total ") {
+			t.Fatalf("/metrics 沒有拒收計數：\n%s", body)
 		}
 		setMetrics(t, allBut("u2"))
 		waitPolls()
+		if r := chat(t, gateway); r.status != 200 || r.from != "u2" {
+			t.Fatalf("恢復後應轉發到 u2，實際 HTTP %d、%s", r.status, r.from)
+		}
 	})
 
 	t.Run("飽和時 sheddable 回 429 不轉發，其他照轉發", func(t *testing.T) {

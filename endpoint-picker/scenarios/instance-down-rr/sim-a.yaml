@@ -1,0 +1,6 @@
+# 一個實例掛掉（round_robin）：快的實例，判定程式會停掉它
+model: m
+port: 8000
+max-num-seqs: 8
+time-to-first-token: 50ms
+inter-token-latency: 5ms

@@ -9,7 +9,7 @@
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"   # endpoint-picker/
-ALL="saturated one-full slow error instance-down priority-source disconnect"
+ALL="saturated one-full slow error instance-down instance-down-rr priority-source disconnect"
 # 有給 PICKER_IMAGE 就直接用（離線時帶過來的映像），不重建
 if [ -n "${PICKER_IMAGE:-}" ]; then BUILD=0; else BUILD=1; PICKER_IMAGE=endpoint-picker-scenarios:local; fi
 GATEWAY_PORT="${GATEWAY_PORT:-18180}"
@@ -30,6 +30,7 @@ canon() {
         模型很慢) echo slow ;;
         模型出錯) echo error ;;
         一個實例掛掉) echo instance-down ;;
+        一個實例掛掉輪流) echo instance-down-rr ;;
         優先序來源) echo priority-source ;;
         斷線) echo disconnect ;;
         *) for s in $ALL; do [ "$s" = "$1" ] && { echo "$1"; return; }; done

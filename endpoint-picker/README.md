@@ -68,9 +68,10 @@ CGO_ENABLED=0 go build -o endpoint-picker ./cmd/endpoint-picker
 | `gateway.request_timeout` | 不設 | 單筆最長時間，例 `5m`。設了才寫進產出路由的 `policies.timeout.requestTimeout`。閘道只算到收到回應標頭為止，串流回應的 body 不在內，見「已知限制」 |
 | `shedding.waiting_threshold` | 不設 | 實例的排隊數 ≥ 這個值算滿，要大於 0。見「飽和時丟請求」 |
 | `shedding.kv_cache_threshold` | 不設 | 實例的 KV cache 用量 ≥ 這個值算滿，大於 0、不超過 1 |
-| `shedding.retry_after` | `1` | 回 429 時 `Retry-After` 的秒數 |
+| `shedding.retry_after` | `1` | 回 429 時 `Retry-After` 的秒數。全部摘除回 503 時也用這個值 |
 | `shedding.source_header` | 不設 | 呼叫來源標頭，例：閘道驗證後帶的金鑰名或服務名。不分大小寫 |
 | `shedding.source_priority` | 不設 | 呼叫來源標頭的值（去頭尾空白，大小寫有分）→ 優先序。有值時 `source_header` 必填 |
+| `fallback.when_all_removed` | `reject` | 生成式實例全部摘除時：`reject` 立即回 503，`round_robin` 照舊輪流送（舊行為）。見「退路」 |
 
 指標名稱是 vLLM v0.34.0 的（`vllm/v1/metrics/loggers.py`）。舊名 `vllm:gpu_cache_usage_perc` 在 v0.34.0 已經沒有。讀不到預期的指標時，那次輪詢算失敗並記錯誤 log（`/metrics 沒有預期的指標：…`），不會當成 0。
 
@@ -89,15 +90,28 @@ CGO_ENABLED=0 go build -o endpoint-picker ./cmd/endpoint-picker
 - 被摘除的鄰居不計入。還沒到摘除門檻的實例沿用上一次的指標
 - 會話黏著：請求帶會話標頭時，用 rendezvous hashing（一致性雜湊）在可評分的實例中算出偏好實例。偏好實例的分數不高於最低分加 3 就用它，否則選最低分。摘除一個實例時，只有原本落在它上面的會話換實例
 
-### 退路（fail-open）
+### 退路與全部摘除
 
-行程活著就一定回目的地。下列情況不評分，改在設定的生成式實例間輪流選（不看健康與指標）：
+下列情況不評分，改在設定的生成式實例間輪流選（不看健康與指標）：
 
 | 情況 | span 的 `endpoint_picker.fallback_reason` |
 |---|---|
-| 沒有可評分的實例：全部摘除、第一次輪詢成功之前、指標過期（最後一次成功超過 `failure_threshold × interval + timeout`） | `no_healthy_instance` |
+| 沒有可評分的實例：第一次輪詢成功之前、指標過期（最後一次成功超過 `failure_threshold × interval + timeout`）；全部摘除且設 `round_robin` | `no_healthy_instance` |
 | 評分時 panic | `panic` |
 | 分數算出 NaN 或無限大 | `invalid_score` |
+
+全部摘除（預設 `fallback.when_all_removed: reject`）：每個生成式實例都曾輪詢成功、現在都因連續失敗達 `poll.failure_threshold` 被摘除時，picker 不轉發，回 ext_proc 的 ImmediateResponse，閘道直接回呼叫端 HTTP 503，帶 `Retry-After`（秒數用 `shedding.retry_after`）與 JSON 錯誤 body（`"type":"unavailable"`）。不分優先序。span 的 `endpoint_picker.fallback_reason` 照記 `no_healthy_instance`，`endpoint_picker.fallback` 是 `false`，`endpoint_picker.rejected` 是 `true`。
+
+- 只有一部分實例摘除：不拒收，照評分選健康的
+- 任一實例輪詢成功一次，就加回並停止拒收，不必重啟 picker
+- 第一次輪詢成功之前、指標過期不算全部摘除，照舊輪流送：那兩種是 picker 不知道現況，不是實例掛了。有一個生成式實例從起動到現在都沒輪詢成功過（例：位址寫錯、一直沒起來），也不算全部摘除
+- 摘除的判斷要是新的：最後一次輪詢超過 `failure_threshold × interval + timeout` 時（輪詢迴圈停了）改走退路
+
+誤判風險：判斷只看 `/metrics`。vLLM 的 `/metrics` 與推論是同一個 server，只有 `/metrics` 壞、推論還能用的情況很少見；真的遇到時，picker 會對本來能服務的請求回 503，這時改設 `round_robin`。從實例停掉到開始回 503 約 `failure_threshold × interval`（預設 3 秒），這段期間的請求照評分沿用上一次的指標，可能送到已停的實例。調法：
+
+- `poll.failure_threshold` 調低：摘除得快，但一次網路抖動就可能整組摘除、全部回 503。不建議低於 2
+- `poll.interval` 調短：摘除與恢復都更快，輪詢次數（每實例每秒的 `/metrics` 請求）跟著變多
+
 
 每條 ext_proc stream 各自 recover panic，一條出錯不影響其他請求。評分以外的 request headers 處理 panic 時同樣走退路，但這時 span 已結束，原因只記在 log（`處理 request headers 時 panic，走退路`）。輪詢的 panic 也會 recover，算那一輪失敗。
 
@@ -114,7 +128,7 @@ CGO_ENABLED=0 go build -o endpoint-picker ./cmd/endpoint-picker
 飽和的定義：能評分的生成式實例（健康且指標沒過期，同「評分」）**全部**都滿才算飽和。一個實例滿，是指排隊數 ≥ `waiting_threshold` 或 KV cache 用量 ≥ `kv_cache_threshold`（有設的才看）。
 
 - 只有一部分實例滿：不算飽和，照評分選閒的
-- 讀不到指標的實例不算進「全部」。一個能評分的實例都沒有時（全部摘除、第一次輪詢之前、走退路）算「未知」，照收，不丟
+- 讀不到指標的實例不算進「全部」。一個能評分的實例都沒有時（全部摘除、第一次輪詢之前、走退路）算「未知」，不回 429；全部摘除時由上一節回 503
 - 飽和時只丟 `sheddable`：picker 回 ext_proc 的 ImmediateResponse，閘道直接回呼叫端 HTTP 429，帶 `Retry-After` 與 JSON 錯誤 body，不轉發到 vLLM。`critical`、`standard` 照評分轉發
 - 判斷時 panic 一律照收
 
@@ -175,11 +189,11 @@ binds:
 | 端點 | 回應 |
 |---|---|
 | `GET /healthz` | 行程活著就 200（給存活檢查） |
-| `GET /readyz` | gRPC 已在聽且第一輪輪詢做完才 200（給就緒檢查）。沒有健康實例也算就緒，因為會走退路 |
-| `GET /status` | JSON：每個實例的健康、連續失敗次數、指標、送出筆數、分數、是否達到門檻（`full`）、最後錯誤；整體的 `shedding_enabled`、`saturated`（目前是否飽和）、`shed`（各優先序被丟幾筆，行程啟動後累計） |
-| `GET /metrics` | Prometheus 文字格式：`endpoint_picker_saturated`（0 或 1）、`endpoint_picker_shed_total{priority="…"}` |
+| `GET /readyz` | gRPC 已在聽且第一輪輪詢做完才 200（給就緒檢查）。沒有健康實例也算就緒，因為會走退路或回 503 |
+| `GET /status` | JSON：每個實例的健康、連續失敗次數、指標、送出筆數、分數、是否達到門檻（`full`）、最後錯誤；整體的 `shedding_enabled`、`saturated`（目前是否飽和）、`shed`（各優先序被丟幾筆，行程啟動後累計）、`when_all_removed`（設定值）、`rejected_all_removed`（因全部摘除回 503 的筆數，行程啟動後累計） |
+| `GET /metrics` | Prometheus 文字格式：`endpoint_picker_saturated`（0 或 1）、`endpoint_picker_shed_total{priority="…"}`、`endpoint_picker_rejected_all_removed_total` |
 
-log 是 JSON，寫 stderr。實例摘除、恢復、每次輪詢失敗、走退路都有一行。
+log 是 JSON，寫 stderr。實例摘除、恢復、每次輪詢失敗、走退路、因全部摘除拒收都有一行。
 
 OTel：每次決策一個 span `endpoint_picker.pick`，從請求的 `traceparent` 接上同一條 trace。設定照 [`otel/README.md`](../otel/README.md) 的應用端環境變數（`OTEL_SERVICE_NAME`、`OTEL_RESOURCE_ATTRIBUTES`、`OTEL_EXPORTER_OTLP_ENDPOINT`），只送 traces。沒設 `OTEL_EXPORTER_OTLP_ENDPOINT` 或 `OTEL_TRACES_EXPORTER=none` 時不匯出，`/status` 的 `tracing_exported` 是 `false`。
 
@@ -189,7 +203,8 @@ OTel：每次決策一個 span `endpoint_picker.pick`，從請求的 `traceparen
 | `endpoint_picker.scores` | 每個可評分實例 `ip:port=分數` |
 | `endpoint_picker.session` | 請求有沒有帶會話標頭 |
 | `endpoint_picker.sticky` | 選中的是不是會話的偏好實例 |
-| `endpoint_picker.fallback`、`endpoint_picker.fallback_reason` | 有沒有走退路、原因 |
+| `endpoint_picker.fallback`、`endpoint_picker.fallback_reason` | 有沒有走退路、原因（全部摘除而拒收時也記原因） |
+| `endpoint_picker.rejected` | 有沒有因全部摘除回 503 |
 | `endpoint_picker.priority`、`endpoint_picker.saturated`、`endpoint_picker.shed` | 這筆的優先序、判斷當下是否飽和、有沒有回 429 |
 
 ## 測試
@@ -204,11 +219,11 @@ cd endpoint-picker && go vet ./... && go test ./...   # 單元測試，只要 Go
 
 | 測試 | 守什麼 |
 |---|---|
-| `internal/picker` | 評分、鄰居、送出筆數、會話黏著、一致性雜湊、健康摘除與恢復、讀不到指標、退路三種情況 |
-| `internal/extproc` | 目的地標頭、body 逐塊原樣回送、trailers 回覆、span 屬性與 trace 接續、panic 時走退路；飽和判斷用真的 picker 跑：全部滿才丟、只丟 `sheddable`、讀不到指標不判飽和、標頭優先於呼叫來源對應、沒設門檻不丟 |
+| `internal/picker` | 評分、鄰居、送出筆數、會話黏著、一致性雜湊、健康摘除與恢復、讀不到指標、退路三種情況；全部摘除時拒收與計數、恢復一個就停止拒收、一部分摘除不拒收、從未輪詢成功與摘除判斷過期時走退路、`round_robin` 照舊輪流 |
+| `internal/extproc` | 目的地標頭、body 逐塊原樣回送、trailers 回覆、span 屬性與 trace 接續、panic 時走退路；飽和判斷用真的 picker 跑：全部滿才丟、只丟 `sheddable`、讀不到指標不判飽和、標頭優先於呼叫來源對應、沒設門檻不丟；全部摘除時各優先序都回 503 帶 `Retry-After`、span 記拒收、恢復後轉發，第一輪輪詢之前不回 503 |
 | `internal/config`、`internal/metrics`、`internal/gwconfig` | 未知欄位報錯、範例設定可載入、指標加總與缺指標報錯、產出的閘道設定 |
-| `scenarios/run.sh` | 用 llm-d inference-sim v1.1.0 造負載與故障，經真的 agentgateway 與 picker：全部飽和、只有一個滿、模型很慢、模型出錯、一個實例掛掉、優先序來源、斷線（已知限制，只記錄）。`up <情境>` 起好後停住，給消費端打。見 [`scenarios/README.md`](scenarios/README.md)；判定程式的單元測試在 `go test ./...` 內 |
-| `test/e2e/run.sh` | agentgateway v1.7.0 + picker + 4 個假 vLLM（兩個同 IP 不同連接埠）：產出的閘道設定通過 `--validate-only`；請求送到 picker 選的實例；串流逐塊與直連一致；全部 `/metrics` 回 500 時走退路；飽和時 `sheddable` 經閘道得 429 與 `Retry-After`、上游沒收到，`critical`、`standard` 照轉發，`/status`、`/metrics` 的丟棄計數；量呼叫端斷線後上游多久關閉（只記錄）；停掉 picker 回 500、重啟後恢復 |
+| `scenarios/run.sh` | 用 llm-d inference-sim v1.1.0 造負載與故障，經真的 agentgateway 與 picker：全部飽和、只有一個滿、模型很慢、模型出錯、一個實例掛掉（預設回 503 與恢復；`round_robin` 掛到時限）、優先序來源、斷線（已知限制，只記錄）。`up <情境>` 起好後停住，給消費端打。見 [`scenarios/README.md`](scenarios/README.md)；判定程式的單元測試在 `go test ./...` 內 |
+| `test/e2e/run.sh` | agentgateway v1.7.0 + picker + 4 個假 vLLM（兩個同 IP 不同連接埠）：產出的閘道設定通過 `--validate-only`；請求送到 picker 選的實例；串流逐塊與直連一致；全部 `/metrics` 回 500 摘除後閘道 1 秒內回 503 與 `Retry-After`、上游沒收到、`/status` 與 `/metrics` 的拒收計數，指標恢復後轉發；飽和時 `sheddable` 經閘道得 429 與 `Retry-After`、上游沒收到，`critical`、`standard` 照轉發，`/status`、`/metrics` 的丟棄計數；量呼叫端斷線後上游多久關閉（只記錄）；停掉 picker 回 500、重啟後恢復 |
 
 ## 已知限制
 
@@ -220,7 +235,7 @@ cd endpoint-picker && go vet ./... && go test ./...   # 單元測試，只要 Go
 - `gateway.request_timeout` 管不到串流生成的長度：agentgateway v1.7.0 的 `requestTimeout` 算到收到回應標頭為止，vLLM 開始串流後就不再計時。不串流的請求要等生成完才回標頭，才會被它截斷
 - 飽和判斷用的是上一次輪詢的指標，最多落後一個輪詢間隔。尖峰剛開始的那一秒內可能還沒開始丟，尖峰剛過的那一秒內可能還在丟
 - 小模型的指標讀不到時，它算不健康、不計入鄰居負載，共用卡上的生成式實例看起來比實際閒。沒有額外警示，只有每秒一行 `輪詢失敗` 的 log；`/status` 裡該小模型的 `healthy` 是 `false`、`last_error` 寫原因。pooling 模型（向量、重排）會不會輸出 `vllm:num_requests_running` 與 `vllm:num_requests_waiting` 還沒在實機確認，部署後先看 `/status`
-- 退路不看負載：第一次輪詢成功之前（起動後約一個輪詢間隔內）、全部實例摘除時，請求在所有生成式實例間輪流送，包括已經掛掉的實例。送到掛掉的實例時，閘道不回 503：2026-12-17 實測兩個實例的容器都停掉時，請求一直掛著，到呼叫端的時限（5 秒）才斷。證據是 [`scenarios/`](scenarios/README.md) 的「一個實例掛掉」情境。呼叫端要自己設時限
+- 退路不看負載：第一次輪詢成功之前（起動後約一個輪詢間隔內）、指標過期、全部摘除且設 `round_robin` 時，請求在所有生成式實例間輪流送，包括已經掛掉的實例。送到掛掉的實例時，閘道不回 503：2026-12-17 實測兩個實例的容器都停掉時，請求一直掛著，到呼叫端的時限（5 秒）才斷。證據是 [`scenarios/`](scenarios/README.md) 的「一個實例掛掉（round_robin）」情境。預設 `reject` 下全部摘除改回 503（「一個實例掛掉」情境），但起動時實例就全掛、picker 輪詢迴圈停掉這兩種仍會掛到時限，呼叫端照樣要自己設時限
 - 實例位址的兩份清單（picker 設定、閘道的 `workloads`）要一起部署。只改了 picker 設定、沒重新產出閘道設定時，新位址的請求閘道回 503；這時 picker 這側看不到錯誤，只有閘道的 log 有 `no backends available`
 - 改 picker 設定要重新啟動行程，沒有熱載入
 
