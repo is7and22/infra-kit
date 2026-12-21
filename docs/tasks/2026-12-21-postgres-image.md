@@ -1,10 +1,12 @@
 ---
 type: ticket
-status: dispatched
+status: closed
 repo: infra-kit
 maps_to: [賦能]
 session: backend-ik-postgres-image
 dispatched_at: 2026-12-21T15:04:53
+closed_at: 2026-12-21T15:17:37
+closed_sha: 0dc1bf6
 ---
 # 標配 Postgres 映像：Postgres 18＋pgvector＋zhparser＋pg_textsearch
 
@@ -79,3 +81,4 @@ agent-kit v0.39.0 的混合檢索要 Postgres 裝 pgvector、zhparser（含 SCWS
   - smoke 的 BM25 目標從第 1 筆換到第 2 筆，避免同分照 id 排時碰巧排第一
   - 改後 `./postgres/test/run.sh` 全綠
 - 15:15 backend-ik-postgres-image：併 main 並 push（f06605c），CI 全綠；回報 [完成] 給 mini-16 (3)
+- 15:17 session-window：結案 backend-ik-postgres-image @ 0dc1bf6
