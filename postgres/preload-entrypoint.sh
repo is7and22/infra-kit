@@ -2,7 +2,8 @@
 # 把必須預載的庫併進 postgres 命令列的 shared_preload_libraries，再交給官方的 docker-entrypoint.sh。
 #
 # - 命令列有設（`-c shared_preload_libraries=X`、`-cshared_preload_libraries=X`、`--shared_preload_libraries=X`，
-#   名稱大小寫與 - _ 不拘）：每一處都在 X 後面補上缺的庫，X 原有的庫與順序不動
+#   名稱大小寫與 - _ 不拘）：每一處都在 X 後面補上缺的庫，X 原有的庫與順序不動。
+#   `-Fc x=` 這類短選項合寫的不認得，會當成沒設（README「預載」）
 # - 命令列沒設：加 `-c shared_preload_libraries=<必須的庫>`。命令列的值比 postgresql.conf 與 ALTER SYSTEM 優先，
 #   所以要另加預載的庫一律寫在命令列（README「預載」）
 # 官方 entrypoint 的初始化用的臨時伺服器也拿同一組參數，/docker-entrypoint-initdb.d 的腳本建得起 BM25 索引。
@@ -20,10 +21,11 @@ is_preload_setting() {
 merge_preload() {
     local value="${1#*=}" lib item have
     local -a items=() raw=()
-    # 整個值外層的引號（`'a,b'`、`"a,b"`）拿掉，postgres 收單一層引號包的清單也收不包的
+    # 整個值外層的一對引號（`'a,b'`、`"a,b"`）拿掉：官方 postgres 命令列不收，這裡額外放寬；換行當逗號
     if [[ "$value" =~ ^\'(.*)\'$ || "$value" =~ ^\"(.*)\"$ ]]; then
         value="${BASH_REMATCH[1]}"
     fi
+    value="${value//$'\n'/,}"
     IFS=',' read -r -a raw <<< "$value"
     for item in "${raw[@]}"; do
         item="${item#"${item%%[![:space:]]*}"}"

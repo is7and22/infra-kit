@@ -30,15 +30,15 @@ END $$;
 
 CREATE TABLE smoke_chunks (id int PRIMARY KEY, text text NOT NULL, embedding vector(3) NOT NULL);
 INSERT INTO smoke_chunks VALUES
-    (1, '图书馆的书可以续借两次，每次十四天。', '[1,0,0]'),
-    (2, '研究室要在三天前上网预约。', '[0,1,0]'),
+    (1, '研究室要在三天前上网预约。', '[0,1,0]'),
+    (2, '图书馆的书可以续借两次，每次十四天。', '[1,0,0]'),
     (3, '逾期归还每天罚款五元。', '[0,0,1]'),
     (4, '圖書館週末開放到晚上九點。', '[0.5,0.5,0]');
 
 CREATE INDEX smoke_chunks_bm25_idx ON smoke_chunks USING bm25 (text) WITH (text_config = 'public.smoke_zh');
 CREATE INDEX smoke_chunks_hnsw_idx ON smoke_chunks USING hnsw (embedding vector_cosine_ops);
 
--- 中文問句要查到第 1 筆，而且排第一
+-- 中文問句要查到第 2 筆，而且排第一（不放第 1 筆：同分時照 id 排，最小的會碰巧排第一）
 DO $$
 DECLARE top int; hits int;
 BEGIN
@@ -46,7 +46,7 @@ BEGIN
         WHERE text <@> to_bm25query('续借几次', 'public.smoke_chunks_bm25_idx') < 0;
     SELECT id INTO top FROM smoke_chunks
         ORDER BY text <@> to_bm25query('续借几次', 'public.smoke_chunks_bm25_idx'), id LIMIT 1;
-    IF hits = 0 OR top <> 1 THEN
+    IF hits = 0 OR top <> 2 THEN
         RAISE EXCEPTION 'BM25 中文查詢不對：命中 % 筆，第一名 %', hits, top;
     END IF;
 END $$;

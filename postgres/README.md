@@ -25,7 +25,8 @@ pg_textsearch 一定要在 `shared_preload_libraries` 裡。沒載入時 `CREATE
 映像的 entrypoint（`preload-entrypoint.sh`）先把 pg_textsearch 併進命令列，再交給官方的 `docker-entrypoint.sh`：
 
 - 命令列沒設 `shared_preload_libraries`：加上 `-c shared_preload_libraries=pg_textsearch`
-- 命令列有設，例如 compose 的 `command: postgres -c shared_preload_libraries=pg_stat_statements`：在原本的值後面補上 pg_textsearch，結果是 `pg_stat_statements,pg_textsearch`。已經有 pg_textsearch 就照原樣。`-c name=value`、`-cname=value`、`--name=value` 三種寫法都認得，名稱的大小寫與 `-`、`_` 都可以混用，值外層的一對引號會拿掉
+- 命令列有設，例如 compose 的 `command: postgres -c shared_preload_libraries=pg_stat_statements`：在原本的值後面補上 pg_textsearch，結果是 `pg_stat_statements,pg_textsearch`。已經有 pg_textsearch 就照原樣。`-c name=value`、`-cname=value`、`--name=value` 三種寫法都認得，名稱的大小寫與 `-`、`_` 都可以混用。值外層的一對引號會拿掉（官方 postgres 命令列不收引號，會報找不到檔案），換行當成逗號
+- `-Fc shared_preload_libraries=...` 這類短選項合寫的不認得，會被當成沒設，結果只預載 pg_textsearch，沒有錯誤訊息。`-c` 要單獨寫
 
 要另外預載其他庫，一律寫在命令列（compose 的 `command`）。命令列的值優先於 `postgresql.conf` 與 `ALTER SYSTEM`，所以寫在那兩處的 `shared_preload_libraries` 會被蓋掉，而且沒有錯誤訊息。用 `SHOW shared_preload_libraries` 確認。
 
@@ -73,11 +74,14 @@ volumes:
 ./postgres/test/run.sh
 ```
 
-建映像，各起一個容器跑 `test/smoke.sql`：三個擴充都建得起來；zhparser 斷得出詞；BM25 索引對中文問句查得到該筆，而且排第一；向量欄位的 HNSW 索引建得起來，近鄰查詢有用到它。執行四種啟動方式：
+建映像後，先在映像內跑 `test/merge_cases.sh`：用假的 `docker-entrypoint.sh` 接住參數，逐條比對「預載」一節的合併規則。
+
+再各起一個容器跑 `test/smoke.sql`：三個擴充都建得起來；zhparser 斷得出詞；BM25 索引對中文問句查得到該筆，而且排第一；向量欄位的 HNSW 索引建得起來，近鄰查詢有用到它。啟動方式有五種：
 
 1. 預設啟動
 2. `command` 另設 `-c shared_preload_libraries=pg_stat_statements`：兩個庫都載入
-3. 用 `--shared-preload-libraries='auto_explain'` 的寫法：兩個庫都載入
-4. 跳過 `preload-entrypoint.sh`：smoke 必須失敗，失敗原因必須是沒預載 pg_textsearch
+3. 用 `--shared-preload-libraries=auto_explain` 的寫法：兩個庫都載入
+4. `/docker-entrypoint-initdb.d` 的腳本（`test/initdb/`）建 BM25 索引：初始化用的臨時伺服器也有預載
+5. 跳過 `preload-entrypoint.sh`：smoke 必須失敗，失敗原因必須是沒預載 pg_textsearch
 
 CI 是 `.github/workflows/ci.yml` 的 `postgres` job。

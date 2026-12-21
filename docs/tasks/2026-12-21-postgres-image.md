@@ -57,3 +57,24 @@ agent-kit v0.39.0 的混合檢索要 Postgres 裝 pgvector、zhparser（含 SCWS
 3. README 有版本、授權、引用方式；元件表有這一列
 4. 併 main 並 push，傳 [完成] 後停
 - 15:04 session-window：派出 backend-ik-postgres-image
+
+## 進度
+
+- 15:09 backend-ik-postgres-image：`postgres/` 完成（Dockerfile、`preload-entrypoint.sh`、`test/run.sh`、`test/smoke.sql`、README），CI 加 `postgres` job，根 README 元件表、CLAUDE.md 路徑與測試表、`infra-kit-expert` 技術棧表各加一列
+  - 映像位置：repo 沒有推映像的先例，`exec-host/` 是項目從 submodule `build:`。照這個做法，不推 registry；要推的話位置待協調定
+  - 暫定：基底映像寫完整版號 `postgres:18.7-trixie`（agent-kit 那份是 `18-trixie`；infra-kit-expert 寫法 7 要求寫死），主版號同為 18
+  - 預載合併：映像 ENTRYPOINT 是 `preload-entrypoint.sh`，把命令列的 `shared_preload_libraries`（`-c x=`、`-cx=`、`--x=` 三種寫法）補上 pg_textsearch，沒設就加 `-c shared_preload_libraries=pg_textsearch`，再交給官方 `docker-entrypoint.sh`。寫在 `postgresql.conf`／`ALTER SYSTEM` 的會被命令列蓋掉，README「預載」寫明要另加的庫一律寫命令列
+  - 「四個擴充都 CREATE EXTENSION」：SCWS 是 zhparser 連結的函式庫，沒有 extension；可建的是 vector、zhparser、pg_textsearch 三個，smoke 建這三個並以 zhparser 斷詞結果驗 SCWS 與詞典
+  - 單子「最容易漏」第一條的錯誤訊息與實測不同：擴充建好後重啟沒預載，建 BM25 索引報 `pg_textsearch must be loaded via shared_preload_libraries`，不是找不到 access method；README 照實測寫
+- 驗收 1：`./postgres/test/run.sh` 本機綠（預設、`-c shared_preload_libraries=pg_stat_statements`、`--shared-preload-libraries=auto_explain` 三案 smoke 過且 SHOW 出合併後的值）。拿掉預載的做法：第 5 案用 `--entrypoint docker-entrypoint.sh` 跳過合併，smoke 紅在第一條 `shared_preload_libraries 沒有 pg_textsearch`；另把那條檢查刪掉手動再跑，紅在 `CREATE EXTENSION pg_textsearch`（`pg_textsearch library not loaded`）。CI 結果見 push 後
+- 驗收 2：agent-kit v0.39.0（`git archive v0.39.0`）接本映像：`docker run -d -e POSTGRES_PASSWORD=test-only -p 55432:5432 <本映像>`；`AGENT_KIT_TEST_PG_URL=postgresql://postgres:test-only@localhost:55432/postgres uv run --no-sync pytest -q ingest/tests -rs` → 103 passed, 1 skipped（skip 是 `test_ingest_docling.py` 沒裝 docling，與 Postgres 無關）
+- 驗收 3：`postgres/README.md` 有版本、上游、授權、引用、升版、預載合併；根 README 元件表有 `postgres/` 一列。zh-deslop 改寫模式檢核 0 處命中
+- pre-commit `--all-files` 綠；shellcheck 0.11.0 兩支 sh 無警告
+- 15:12 backend-ik-postgres-image：diff 審查（唯讀子代理，載 `infra-kit-expert`）無必修，6 條建議全改：
+  - 值外層引號：官方 postgres 不收，是本 entrypoint 放寬的；註解、README 改正，第 3 案改不帶引號
+  - `run.sh` 加 `trap 'exit 130' INT TERM`（dash 被中斷不跑 EXIT trap）
+  - 值裡的換行當逗號（原本只讀第一行，後面的庫會靜默丟掉）
+  - `-Fc x=` 短選項合寫不認得：README「預載」標明，沒有錯誤訊息
+  - 合併規則加 `test/merge_cases.sh`（映像內用假 `docker-entrypoint.sh` 接參數，13 條）；把補上 pg_textsearch 那行改壞時 8 條紅。另加第 4 案：`/docker-entrypoint-initdb.d` 腳本建 BM25 索引，驗初始化的臨時伺服器也有預載
+  - smoke 的 BM25 目標從第 1 筆換到第 2 筆，避免同分照 id 排時碰巧排第一
+  - 改後 `./postgres/test/run.sh` 全綠
