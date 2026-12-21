@@ -1,8 +1,10 @@
 ---
 type: ticket
-status: open
+status: dispatched
 repo: infra-kit
 maps_to: [賦能]
+session: backend-ik-postgres-image
+dispatched_at: 2026-12-21T15:04:53
 ---
 # 標配 Postgres 映像：Postgres 18＋pgvector＋zhparser＋pg_textsearch
 
@@ -54,3 +56,4 @@ agent-kit v0.39.0 的混合檢索要 Postgres 裝 pgvector、zhparser（含 SCWS
 2. 拿 agent-kit v0.39.0 的 `ingest/tests` Postgres 測試接這個映像跑一次，全綠（進度附指令與結果）
 3. README 有版本、授權、引用方式；元件表有這一列
 4. 併 main 並 push，傳 [完成] 後停
+- 15:04 session-window：派出 backend-ik-postgres-image
