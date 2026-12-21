@@ -1,6 +1,6 @@
 ---
 name: infra-kit-expert
-description: infra-kit 的技術棧與版本，以及 linter、pre-commit 抓不到的寫法（ansible callback 與 filter 的形狀、元件被項目以 tag 引用、靜默失敗要有測試擋）。使用時機：改 infra-kit 的 ansible-facts/、otel/、endpoint-picker/、.github/、.pre-commit-config.yaml 或根目錄 README 時，與審查這些路徑的 diff 時。
+description: infra-kit 的技術棧與版本，以及 linter、pre-commit 抓不到的寫法（ansible callback 與 filter 的形狀、元件被項目以 tag 引用、靜默失敗要有測試擋）。使用時機：改 infra-kit 的 ansible-facts/、otel/、endpoint-picker/、exec-host/、postgres/、.github/、.pre-commit-config.yaml 或根目錄 README 時，與審查這些路徑的 diff 時。
 ---
 
 # infra-kit 技術 skill
@@ -29,6 +29,7 @@ description: infra-kit 的技術棧與版本，以及 linter、pre-commit 抓不
 | Aegra（`exec-host/aegra/`） | `aegra-api==0.14.0`，相依鎖在 `requirements.lock`（帶 hash） | `exec-host/aegra/requirements.in`、`exec-host/aegra/README.md`「版本」 |
 | Celery（`exec-host/celery/`） | `celery[redis]==5.7.0`，相依鎖在 `requirements.lock`（帶 hash） | `exec-host/celery/requirements.in` |
 | 執行宿主的基底映像 | `python:3.12.16-slim-bookworm` | `exec-host/aegra/Dockerfile`、`exec-host/celery/Dockerfile` |
+| 標配 Postgres（`postgres/`） | `postgres:18.7-trixie`；pgvector v0.8.1、SCWS 1.2.3、zhparser v2.3、pg_textsearch v1.6.1（各釘 commit） | `postgres/Dockerfile`、`postgres/README.md` |
 | 執行宿主測試用的 PostgreSQL、Redis | `postgres:18.7-alpine`、`redis:8.12.2-alpine` | `exec-host/aegra/test/run.sh`、`exec-host/celery/test/run.sh` |
 
 出處欄只列代表的檔。改版本時用 `git grep -n '<舊版號>'` 找出所有寫到它的地方（README、檔頭註解、測試、CI）一起改，不然 CI 跟 README 寫的指令跑在不同版本上。

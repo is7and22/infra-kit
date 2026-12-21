@@ -10,6 +10,7 @@
 | `otel/` | `infra-kit-expert` |
 | `endpoint-picker/` | `infra-kit-expert` |
 | `exec-host/` | `infra-kit-expert` |
+| `postgres/` | `infra-kit-expert` |
 | `.github/workflows/`、`.pre-commit-config.yaml`、根目錄 `README.md` | `infra-kit-expert` |
 | `docs/tasks/` | 不必載 |
 
@@ -27,6 +28,7 @@
 | `otel/nginx/` | `./otel/nginx/test/run.sh`（要 Docker） |
 | `endpoint-picker/` | `endpoint-picker/README.md`「測試」（要 Go；端到端要 Docker） |
 | `exec-host/aegra/`、`exec-host/celery/` | 各自 README「測試」（preflight 單元測試系統 python3 可跑；端到端要 Docker） |
+| `postgres/` | `./postgres/test/run.sh`（要 Docker） |
 | 全部 | `pre-commit run --all-files` |
 
 CI 的完整清單在 `.github/workflows/ci.yml`。

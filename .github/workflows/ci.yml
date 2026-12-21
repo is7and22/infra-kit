@@ -88,6 +88,13 @@ jobs:
       - name: Celery 範本：兩組佇列分開、設定錯不啟動
         run: ./exec-host/celery/test/run.sh
 
+  postgres:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: 標配 Postgres：擴充、中文 BM25、HNSW、預載合併
+        run: ./postgres/test/run.sh
+
   endpoint-picker:
     runs-on: ubuntu-latest
     defaults:
