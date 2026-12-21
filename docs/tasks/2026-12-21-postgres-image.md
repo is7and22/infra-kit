@@ -66,7 +66,7 @@ agent-kit v0.39.0 的混合檢索要 Postgres 裝 pgvector、zhparser（含 SCWS
   - 預載合併：映像 ENTRYPOINT 是 `preload-entrypoint.sh`，把命令列的 `shared_preload_libraries`（`-c x=`、`-cx=`、`--x=` 三種寫法）補上 pg_textsearch，沒設就加 `-c shared_preload_libraries=pg_textsearch`，再交給官方 `docker-entrypoint.sh`。寫在 `postgresql.conf`／`ALTER SYSTEM` 的會被命令列蓋掉，README「預載」寫明要另加的庫一律寫命令列
   - 「四個擴充都 CREATE EXTENSION」：SCWS 是 zhparser 連結的函式庫，沒有 extension；可建的是 vector、zhparser、pg_textsearch 三個，smoke 建這三個並以 zhparser 斷詞結果驗 SCWS 與詞典
   - 單子「最容易漏」第一條的錯誤訊息與實測不同：擴充建好後重啟沒預載，建 BM25 索引報 `pg_textsearch must be loaded via shared_preload_libraries`，不是找不到 access method；README 照實測寫
-- 驗收 1：`./postgres/test/run.sh` 本機綠（預設、`-c shared_preload_libraries=pg_stat_statements`、`--shared-preload-libraries=auto_explain` 三案 smoke 過且 SHOW 出合併後的值）。拿掉預載的做法：第 5 案用 `--entrypoint docker-entrypoint.sh` 跳過合併，smoke 紅在第一條 `shared_preload_libraries 沒有 pg_textsearch`；另把那條檢查刪掉手動再跑，紅在 `CREATE EXTENSION pg_textsearch`（`pg_textsearch library not loaded`）。CI 結果見 push 後
+- 驗收 1：`./postgres/test/run.sh` 本機綠（預設、`-c shared_preload_libraries=pg_stat_statements`、`--shared-preload-libraries=auto_explain` 三案 smoke 過且 SHOW 出合併後的值）。拿掉預載的做法：第 5 案用 `--entrypoint docker-entrypoint.sh` 跳過合併，smoke 紅在第一條 `shared_preload_libraries 沒有 pg_textsearch`；另把那條檢查刪掉手動再跑，紅在 `CREATE EXTENSION pg_textsearch`（`pg_textsearch library not loaded`）。CI：main @ f06605c 的 `postgres` job 綠（run 50749307924）
 - 驗收 2：agent-kit v0.39.0（`git archive v0.39.0`）接本映像：`docker run -d -e POSTGRES_PASSWORD=test-only -p 55432:5432 <本映像>`；`AGENT_KIT_TEST_PG_URL=postgresql://postgres:test-only@localhost:55432/postgres uv run --no-sync pytest -q ingest/tests -rs` → 103 passed, 1 skipped（skip 是 `test_ingest_docling.py` 沒裝 docling，與 Postgres 無關）
 - 驗收 3：`postgres/README.md` 有版本、上游、授權、引用、升版、預載合併；根 README 元件表有 `postgres/` 一列。zh-deslop 改寫模式檢核 0 處命中
 - pre-commit `--all-files` 綠；shellcheck 0.11.0 兩支 sh 無警告
@@ -78,3 +78,4 @@ agent-kit v0.39.0 的混合檢索要 Postgres 裝 pgvector、zhparser（含 SCWS
   - 合併規則加 `test/merge_cases.sh`（映像內用假 `docker-entrypoint.sh` 接參數，13 條）；把補上 pg_textsearch 那行改壞時 8 條紅。另加第 4 案：`/docker-entrypoint-initdb.d` 腳本建 BM25 索引，驗初始化的臨時伺服器也有預載
   - smoke 的 BM25 目標從第 1 筆換到第 2 筆，避免同分照 id 排時碰巧排第一
   - 改後 `./postgres/test/run.sh` 全綠
+- 15:15 backend-ik-postgres-image：併 main 並 push（f06605c），CI 全綠；回報 [完成] 給 mini-16 (3)
