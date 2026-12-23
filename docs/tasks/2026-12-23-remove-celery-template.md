@@ -1,8 +1,10 @@
 ---
 type: ticket
-status: draft
+status: dispatched
 repo: infra-kit
 maps_to: [賦能]
+session: backend-ik-remove-celery
+dispatched_at: 2026-12-23T17:36:03
 ---
 # 刪掉 Celery 部署範本
 
@@ -53,3 +55,4 @@ authorized: 「可以，一起刪掉」（2026-12-23，使用者對協調 mini-1
 3. `exec-host/aegra` 的單元測試與 `pre-commit run --all-files` 綠
 
 ## 進度
+- 17:36 session-window：派出 backend-ik-remove-celery
