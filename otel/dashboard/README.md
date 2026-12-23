@@ -64,7 +64,9 @@
 
 ## worker 格數怎麼算
 
-格數是一組 worker 能同時執行的工作數（Celery 的 `--concurrency`，見 `exec-host/celery/README.md`）。依 Little's law（平均同時在處理的筆數 = 每秒進來的筆數 × 每筆停留的時間）：
+格數是一組 worker 能同時執行的工作數。以 Celery 為例，就是啟動 worker 時的 `--concurrency`；互動、批次各起一組 worker，用 `--queues` 指定各自吃的佇列。
+
+依 Little's law（平均同時在處理的筆數 = 每秒進來的筆數 × 每筆停留的時間）：
 
 ```
 格數 ≈ 每秒處理量 × 每筆執行時間
@@ -81,6 +83,7 @@
 
 - 算完再看「排隊 p90」：格數夠的話，排隊時間應該接近 0、不隨時間往上爬。一直往上爬就是格數不夠，或執行時間變長了
 - 執行時間包含等模型的時間。換卡、加卡、換模型或改模型服務的設定之後，執行時間會變，要重算。格數加到超過模型服務的容量，只會把排隊從 worker 移到模型服務裡，看 `model_server` 列的「等待中的請求數」
+- 格數能開多高看工作類型。等 I/O 的（呼叫模型、外部 API、資料庫）用執行緒，可以開到數十；吃 CPU 的（解析大檔、影像處理）用子行程，通常不超過 CPU 核數。Celery 用 `--pool threads` 與 `--pool prefork` 選
 - 格數只決定同時執行多少筆，不會讓單筆變快。互動與批次分開成兩組 worker、各自算，批次的尖峰才不會吃掉互動的格子
 - Aegra 的容量是 `WORKER_COUNT` × `N_JOBS_PER_WORKER`（見 `exec-host/aegra/README.md`），算法相同。但 Aegra 不開 `PRODUCER`、`CONSUMER` 這對 span，`queue` 列讀不到它的數字
 

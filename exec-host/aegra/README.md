@@ -2,16 +2,16 @@
 
 用 [Aegra](https://github.com/aegra/aegra)（自架、相容 LangGraph Platform API 的伺服器）跑項目的 LangGraph 圖。項目只填圖與驗證模組的位置，用 LangGraph SDK 建 thread、送 run、收串流。
 
-角色：agent 執行服務。負責收請求建立執行（run）、每個節點跑完後存狀態（checkpoint）、串流輸出、中斷後從最後的狀態接續、取消執行。不負責編排（走哪些節點、順序與分支由 LangGraph 的圖決定）、分佇列、優先序與背壓（要這些的工作放 `exec-host/celery/`）。
+角色：agent 執行服務。負責收請求建立執行（run）、每個節點跑完後存狀態（checkpoint）、串流輸出、中斷後從最後的狀態接續、取消執行。不負責編排（走哪些節點、順序與分支由 LangGraph 的圖決定），也不負責分佇列、優先序與背壓。要這些的背景工作用項目自己 Postgres 裡的工作佇列。
 
 ## 什麼工作用哪個宿主
 
 | 工作形態 | 宿主 | 理由 |
 |---|---|---|
 | 要串流輸出、要斷點續跑、要中途停下等人確認的 LangGraph 圖 | Aegra（本目錄） | thread 與 checkpoint 存 PostgreSQL，run 可從最後一個 checkpoint 接著跑；SDK 直接收串流 |
-| 丟出去就不管的背景工作（批次轉檔、寄信、定時整理） | Celery worker（`exec-host/celery/`） | 佇列可依工作類別分開、每組格數分開設 |
+| 丟出去就不管的背景工作（批次轉檔、寄信、定時整理） | 項目自己 Postgres 裡的工作佇列，worker 由項目起（本 repo 沒有範本） | 佇列可依工作類別分開、每組格數分開設 |
 
-一張圖裡有「批次」性質的步驟，也照圖放 Aegra。要把互動與批次分開排隊時，批次那條改成 Celery 工作（Aegra 本身不能分佇列，見「佇列與上限」）。
+一張圖裡有「批次」性質的步驟，也照圖放 Aegra。要把互動與批次分開排隊時，批次那條改成背景工作，放項目自己 Postgres 裡的工作佇列。Aegra 本身不能分佇列，見「佇列與上限」。
 
 ## 版本
 
@@ -81,7 +81,7 @@ Aegra 本身與範本各擋哪些情況（0.14.0 實測）：
 **Aegra 0.14.0 不能分佇列、沒有優先序、沒有佇列上限。** 所有 run 進同一個 Redis list（`WORKER_QUEUE_KEY`，預設 `aegra:jobs`），先進先出。超過 `WORKER_COUNT` × `N_JOBS_PER_WORKER` 的 run 在 list 裡排隊，list 沒有長度上限，滿了也不會拒收，不會有錯誤訊息，只是 run 一直停在 `pending`。
 
 - 要看排了多少：`redis-cli LLEN aegra:jobs`
-- 互動與批次要分開時，批次改用 Celery（`exec-host/celery/`）
+- 互動與批次要分開時，批次改用項目自己 Postgres 裡的工作佇列
 - 同一個 thread 上同時送第二個 run，由 `multitask_strategy`（`reject`、`enqueue`、`interrupt`、`rollback`）決定，這是 thread 層級，不是佇列
 
 ## OpenTelemetry

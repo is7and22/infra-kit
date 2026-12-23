@@ -56,3 +56,5 @@ authorized: 「可以，一起刪掉」（2026-12-23，使用者對協調 mini-1
 
 ## 進度
 - 17:36 session-window：派出 backend-ik-remove-celery
+- 17:36 backend-ik-remove-celery：範本、CI 工作與各處引用已拿掉。`otel/dashboard/README.md` 原本指向範本的地方，直接寫上 `--concurrency`、`--queues` 與 pool 怎麼選；儀表板查詢與程式沒動
+- 17:36 backend-ik-remove-celery：驗收 1 除 `docs/tasks/` 外搜不到 `exec-host/celery`，剩下的 celery 只在 `otel/dashboard/README.md`、`otel/python/README.md`；驗收 2 CI 設定檔讀得進來，剩 9 個工作，沒有任何 `needs`；驗收 3 aegra 單元測試 21 項、`pre-commit run --all-files` 綠（另跑儀表板測試 16 項綠）。風險低，未做 diff 審查

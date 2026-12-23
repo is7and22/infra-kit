@@ -27,7 +27,7 @@
 | `otel/collector/config.yaml` 的 `otelcol validate` | `.github/workflows/ci.yml` 的 `collector-validate`（要 Docker） |
 | `otel/nginx/` | `./otel/nginx/test/run.sh`（要 Docker） |
 | `endpoint-picker/` | `endpoint-picker/README.md`「測試」（要 Go；端到端要 Docker） |
-| `exec-host/aegra/`、`exec-host/celery/` | 各自 README「測試」（preflight 單元測試系統 python3 可跑；端到端要 Docker） |
+| `exec-host/aegra/` | `exec-host/aegra/README.md`「測試」（preflight 單元測試系統 python3 可跑；端到端要 Docker） |
 | `postgres/` | `./postgres/test/run.sh`（要 Docker） |
 | 全部 | `pre-commit run --all-files` |
 

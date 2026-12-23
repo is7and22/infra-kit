@@ -81,13 +81,6 @@ jobs:
       - name: Aegra 範本：SDK run 串流、驗證載不到不啟動
         run: ./exec-host/aegra/test/run.sh
 
-  exec-host-celery:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - name: Celery 範本：兩組佇列分開、設定錯不啟動
-        run: ./exec-host/celery/test/run.sh
-
   postgres:
     runs-on: ubuntu-latest
     steps:
