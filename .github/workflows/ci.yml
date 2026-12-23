@@ -117,15 +117,4 @@ jobs:
       - name: agentgateway 1.7.0 + picker + 假 vLLM
         run: ./endpoint-picker/test/e2e/run.sh
 
-  pre-commit:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - run: pip install pre-commit
-      - run: pre-commit run --all-files
-        env:
-          # runner 沒設 git 身分，commit-identity 只在本機 commit 時有意義
-          SKIP: commit-identity
+  # 提交前檢查（pre-commit）只在本機 commit 時跑：檢查工具是私有 repo，公開 repo 的 CI 抓不到
